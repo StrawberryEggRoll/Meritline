@@ -412,3 +412,8 @@ If you enjoy Meritline, consider leaving a star on GitHub. Bug reports, feedback
 ---
 
 **Meritline. Every achievement matters.**
+
+
+## v1.3.0
+
+See [release notes](docs/RELEASE-1.3.0.md), [build instructions](docs/BUILD.md) and [third-party notices](THIRD_PARTY_NOTICES.md). Includes experimental PlayStation controller and DS4Windows input fixes; hardware validation is pending.

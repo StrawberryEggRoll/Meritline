@@ -1,1 +1,18 @@
 /target
+
+
+# Meritline release builds and private inputs
+/target/
+/target-*/
+/dist/
+/private-assets/
+/src/isolated_assets/
+/.console-*-backup-*/
+/.controller-*-backup-*/
+/.meritline-*-backup-*/
+*.log
+*.dmp
+*.dll
+*.exe
+*.zip
+*.nupkg

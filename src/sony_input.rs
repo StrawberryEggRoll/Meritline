@@ -1,6 +1,9 @@
 //! Experimental native PS5 digital input. Reads a shared HID handle; never sends
 //! reports, registers Raw Input, installs drivers or changes the controller mode.
 //! One Sony controller occupies its own slot, separate from the four XInput slots.
+#[path="pad_reports.rs"]
+mod pad_reports;
+pub(crate) use pad_reports::neutralize_report;
 use std::{ffi::c_void, mem::size_of, ptr::null_mut, sync::Mutex, thread, time::{Duration, Instant}};
 type Handle = *mut c_void;
 const BAD_HANDLE: Handle = usize::MAX as Handle;
@@ -36,12 +39,8 @@ pub fn latest()->Option<u16>{SAMPLE.lock().ok().and_then(|s|s.as_ref().filter(|(
 // Input-report offsets are protocol facts documented at https://nondebug.github.io/dualsense/.
 // Basic Bluetooth report 1 may be padded by Windows to the collection's maximum size.
 // For this pilot it is deliberately ignored; only USB and extended BT are accepted.
-fn decode(report:&[u8])->Option<u16>{
-    let offset=match (report.first().copied(),report.len()) {
-        (Some(1),64)=>8,
-        (Some(0x31),78)=>9,
-        _=>return None,
-    };
+fn decode(pid:u32,report:&[u8])->Option<u16>{
+    let offset=pad_reports::button_offset(pid,report)?;
     let face=report[offset]; let shoulders=report[offset+1]; let special=report[offset+2];
     let mut mask=match face&15 {0=>1,1=>9,2=>8,3=>10,4=>2,5=>6,6=>4,7=>5,_=>0};
     for (input,output) in [(0x10,0x4000),(0x20,0x1000),(0x40,0x2000),(0x80,0x8000)] {
@@ -66,7 +65,7 @@ fn discover()->Vec<(Vec<u16>,u32)>{
         for item in list.into_iter().take(n as usize).filter(|d|d.kind==2){
             let mut info=RawInfo{size:size_of::<RawInfo>() as u32,kind:0,data:[0;6]}; let mut bytes=info.size;
             if GetRawInputDeviceInfoW(item.handle,DEVICE_INFO,(&mut info as *mut RawInfo).cast(),&mut bytes)==ERROR_UINT{continue;}
-            if info.kind!=2||info.data[0]!=0x054c||!matches!(info.data[1],0x0ce6|0x0df2)||info.data[3]&0xffff!=1||!matches!(info.data[3]>>16,4|5){continue;}
+            if info.kind!=2||info.data[0]!=0x054c||!matches!(info.data[1],0x0ce6|0x0df2|0x05c4|0x09cc|0x0ba0)||info.data[3]&0xffff!=1||!matches!(info.data[3]>>16,4|5){continue;}
             let mut len=0;
             if GetRawInputDeviceInfoW(item.handle,DEVICE_NAME,null_mut(),&mut len)==ERROR_UINT||len==0||len>32768{continue;}
             let mut path=vec![0u16;len as usize+1]; let mut capacity=path.len() as u32;
@@ -82,19 +81,22 @@ fn connect(path:&[u16])->Option<(Device,usize)>{unsafe{
     if HidD_GetPreparsedData(handle,&mut prep)==0||prep.is_null(){return None;}
     let mut caps=[0u16;32];let status=HidP_GetCaps(prep,caps.as_mut_ptr());HidD_FreePreparsedData(prep);
     let len=caps[2] as usize;
-    if status!=0x00110000||!matches!(len,64|78){return None;}
+    if status!=0x00110000||!matches!(len,10|64|78){return None;}
     Some((dev,len))
 }}
 fn worker(){
+    let mut missing_logged=false;
     loop{
-        for (path,pid) in discover(){
+        let devices=discover();
+        if devices.is_empty() {if !missing_logged {crate::runtime::log("FIX13 native PS: no visible Sony HID; DS4Windows/HidHide may expose only a virtual controller");missing_logged=true;}}else{missing_logged=false;}
+        for (path,pid) in devices {
             let Some((dev,len))=connect(&path) else{continue;};
             crate::runtime::log(&format!("native PS: opened {:04x}; report length={len}",pid));
             let mut report=vec![0u8;len];let mut announced=false;let mut unknown=false;
             loop{
                 let mut count=0;
                 if unsafe{ReadFile(dev.0,report.as_mut_ptr().cast(),len as u32,&mut count,null_mut())}==0||count==0||count as usize>len{break;}
-                if let Some(mask)=decode(&report[..count as usize]){
+                if let Some(mask)=decode(pid,&report[..count as usize]){
                     if !announced{crate::runtime::log("native PS: recognized input report; PS button enabled");announced=true;}
                     publish(Some(mask));
                 }else{
@@ -110,7 +112,13 @@ fn worker(){
 pub fn start(){if thread::Builder::new().name("meritline-sony-hid".into()).spawn(worker).is_err(){crate::runtime::log("native PS: worker unavailable");}}
 #[cfg(test)]
 mod tests{
+    #[test]fn ds4_guide_usb_and_bluetooth(){
+        let mut usb=[0;64];usb[0]=1;usb[5]=8;usb[7]=1;
+        assert_eq!(super::decode(0x05c4,&usb),Some(0x400));
+        let mut bt=[0;78];bt[0]=0x11;bt[7]=8;bt[9]=1;
+        assert_eq!(super::decode(0x09cc,&bt),Some(0x400));
+    }
     use super::*;
-    #[test]fn usb_ps_and_navigation(){let mut r=[0;64];r[0]=1;r[8]=8;assert_eq!(decode(&r),Some(0));r[8]=0x21;r[9]=3;r[10]=1;assert_eq!(decode(&r),Some(0x1709));}
-    #[test]fn extended_bt(){let mut r=[0;78];r[0]=0x31;r[9]=0x48;assert_eq!(decode(&r),Some(0x2000));r[0]=1;assert_eq!(decode(&r),None);assert_eq!(decode(&r[..3]),None);}
+    #[test]fn usb_ps_and_navigation(){let mut r=[0;64];r[0]=1;r[8]=8;assert_eq!(decode(0x0ce6,&r),Some(0));r[8]=0x21;r[9]=3;r[10]=1;assert_eq!(decode(0x0ce6,&r),Some(0x1709));}
+    #[test]fn extended_bt(){let mut r=[0;78];r[0]=0x31;r[9]=0x48;assert_eq!(decode(0x0ce6,&r),Some(0x2000));r[0]=1;assert_eq!(decode(0x0ce6,&r),Some(1));assert_eq!(decode(0x0ce6,&r[..3]),None);}
 }

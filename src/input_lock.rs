@@ -2,6 +2,8 @@
 //! their resolved exports. Never hook SDL globally or patch executable code.
 //! Unknown or ambiguous paths fail open. The overlay keeps its own input APIs.
 use super::{images, log, patch_if, read_slot};
+#[path="hid_gate.rs"]
+mod hid_gate;
 use crate::win::*;
 use std::ffi::{c_void,CStr};
 use std::sync::atomic::{AtomicBool,AtomicUsize,Ordering};
@@ -20,6 +22,7 @@ static COUNT_DISPATCH:AtomicUsize=AtomicUsize::new(0);
 static COUNT_SDL_BUTTON:AtomicUsize=AtomicUsize::new(0);
 static COUNT_SDL_AXIS:AtomicUsize=AtomicUsize::new(0);
 fn report_counts(){
+    hid_gate::report();
     let [key,raw,pad,msg,button,axis]=[&COUNT_KEY,&COUNT_RAW,&COUNT_PAD,&COUNT_DISPATCH,&COUNT_SDL_BUTTON,&COUNT_SDL_AXIS].map(|v|v.swap(0,Ordering::Relaxed));
     let hid=COUNT_RAW_HID.swap(0,Ordering::Relaxed);
     log(&format!("input lock: blocked calls key={key} raw={raw} xinput={pad} messages={msg} sdl_button={button} sdl_axis={axis}; unfiltered_raw_hid={hid}"));
@@ -214,7 +217,10 @@ pub unsafe fn install(){
     if host.name!="larp.exe"{log("input lock: unsupported host name; no changes");return;}
     let Some(pe)=Pe::open(main,host.size) else{log("input lock: invalid PE64 layout; no changes");return;};
     let Some(slots)=pe.import_slots() else{log("input lock: invalid import table; no changes");return;};
-    let spec:[(&str,&str,usize,&AtomicUsize);7]=[
+    let spec:[(&str,&str,usize,&AtomicUsize);10]=[
+        ("kernel32.dll","ReadFile",hid_gate::read as *const () as usize,&hid_gate::READ),
+        ("kernel32.dll","GetOverlappedResult",hid_gate::result as *const () as usize,&hid_gate::RESULT),
+        ("kernel32.dll","GetOverlappedResultEx",hid_gate::result_ex as *const () as usize,&hid_gate::RESULT_EX),
         ("user32.dll","GetAsyncKeyState",key as *const () as usize,&ORIG_KEY),
         ("user32.dll","GetRawInputData",raw as *const () as usize,&ORIG_RAW),
         ("xinput1_4.dll","XInputGetState",pad as *const () as usize,&ORIG_PAD),
@@ -234,6 +240,7 @@ pub unsafe fn install(){
             if read_slot(*slot)!=Some(expected){log(&format!("input lock: skipped {name}; resolved export mismatch"));continue;}
             store.store(expected,Ordering::Release);
             if patch_if(*slot,expected,hook){
+                hid_gate::mark(name);
                 count+=1;
                 if name!="GetProcAddress"{GATE_READY.store(true,Ordering::Release);}
                 if name=="SDL_GetGamepadButton"{SDL_BUTTON_HOOKED.store(true,Ordering::Release);}
@@ -244,6 +251,7 @@ pub unsafe fn install(){
     }
     if let Some((start,end))=pe.data{DATA_START.store(start,Ordering::Release);DATA_END.store(end,Ordering::Release);}
     HOST.store(main,Ordering::Release);
+    log(&format!("FIX13 input lock: native Sony IO hooks ReadFile={} GetOverlappedResult={} GetOverlappedResultEx={}",hid_gate::verified(1),hid_gate::verified(2),hid_gate::verified(4)));
     log(&format!("input lock: adaptive PE import scan complete; {count} hooks; SDL cached table pending"));
 }
 
@@ -291,8 +299,8 @@ pub fn poll_sdl(){
     }
     if SDL_TABLE_HOOKED.load(Ordering::Acquire)||active(){return;}
     let Ok(mut state)=POLL.get_or_init(||Mutex::new((Instant::now(),0))).lock() else{return;};
-    if state.1>=12||(state.1!=0&&state.0.elapsed()<Duration::from_secs(3)){return;}
-    state.0=Instant::now();state.1+=1;
+    if state.1!=0&&state.0.elapsed()<Duration::from_secs(if state.1<12{3}else{15}){return;}
+    state.0=Instant::now();state.1=state.1.saturating_add(1);
     unsafe {
         let sdl=GetModuleHandleW(wide("SDL3.dll").as_ptr());
         if !sdl.is_null(){

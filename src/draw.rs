@@ -560,19 +560,36 @@ pub fn list_with_hint(p: &Progress, icons: &[Option<Icon>], page: usize, s: f32,
     let backdrop = t.background.sampler(0.0, 0.0, PANEL_W*s, height as f32);
     let (n, score) = p.unlocked();
     navigation(&mut c, s, controller_hint, prefs, false, theme);
-    c.text(crate::locale::text(crate::locale::Word::Title), 16.0*s, 62.0*s, 312.0*s, 31.0*s, 23.0*s, &f.title, t.title, LINE);
+    let ps=prefs.effective_interface()==3;
+    let label=if ps{crate::settings::new_text("Trophies","Troféus")}else{crate::locale::text(crate::locale::Word::Title)};
+    c.text(label, 16.0*s, 62.0*s, 312.0*s, 31.0*s, 23.0*s, &f.title, t.title, LINE);
+    if ps {
+        let mut total=[1usize,0,0,0];let mut earned=[usize::from(n==LIST.len()),0,0,0];
+        for (i,a) in LIST.iter().enumerate(){let g=trophy_grade(a.1);total[g]+=1;if p.items[i].unlocked_at!=0{earned[g]+=1;}}
+        for g in 0..4{let x=16.0+g as f32*78.0;c.trophy((x+10.0)*s,117.0*s,17.0*s,trophy_color(g));c.text(&format!("{}/{}",earned[g],total[g]),(x+23.0)*s,105.0*s,55.0*s,24.0*s,13.0*s,&f.strong,t.text,LINE);}
+    }else{
     c.ring(29.0*s, 117.0*s, 13.0*s, 2.0*s, t.accent);
     c.text("G", 17.0*s, 105.0*s, 24.0*s, 24.0*s, 13.0*s, &f.strong, t.text, LINE | DT_CENTER);
     c.text(&format!("{score} / {}", crate::data::total_score()), 49.0*s, 105.0*s, 112.0*s, 24.0*s, 15.0*s, &f.strong, t.text, LINE);
     c.ring(186.0*s, 117.0*s, 13.0*s, 2.0*s, t.accent);
     c.trophy(186.0*s, 117.0*s, 14.0*s, t.text);
     c.text(&format!("{n} / {}", LIST.len()), 206.0*s, 105.0*s, 122.0*s, 24.0*s, 15.0*s, &f.strong, t.text, LINE);
+    }
     c.rrect(16.0*s, 140.0*s, 312.0*s, 3.0*s, 1.5*s, t.track);
     if n > 0 { c.rrect(16.0*s, 140.0*s, 312.0*s*n as f32/LIST.len() as f32, 3.0*s, 1.5*s, t.accent); }
     c.text(crate::locale::text(crate::locale::Word::All), 16.0*s, 152.0*s, 312.0*s, 23.0*s, 13.0*s, &f.label, t.label, LINE);
     for slot in 0..PER_PAGE {
         let i = page * PER_PAGE + slot;
-        if i >= LIST.len() { break; }
+        if i >= LIST.len() {
+            if ps && i==LIST.len(){let y=ROW_TOP+slot as f32*ROW_H;let done=n==LIST.len();let col=trophy_color(0);
+                c.trophy(33.0*s,(y+25.0)*s,32.0*s,col);
+                c.text(crate::settings::new_text("Platinum","Platina"),62.0*s,(y+4.0)*s,210.0*s,21.0*s,14.0*s,&f.strong,t.text,LINE);
+                c.trophy(315.0*s,(y+14.0)*s,19.0*s,col);
+                c.text(crate::settings::new_text("Unlock all original achievements","Desbloqueie todas as conquistas originais"),62.0*s,(y+26.0)*s,266.0*s,27.0*s,12.0*s,&f.body,t.muted,WRAP);
+                c.rrect(62.0*s,(y+59.0)*s,266.0*s,2.0*s,s,t.track);
+                if done{c.rrect(62.0*s,(y+59.0)*s,266.0*s,2.0*s,s,t.accent);}
+            }break;
+        }
         let (name, pts, how) = crate::locale::entry(i);
         let e = p.items[i];
         let done = e.unlocked_at != 0;
@@ -587,7 +604,7 @@ pub fn list_with_hint(p: &Progress, icons: &[Option<Icon>], page: usize, s: f32,
             c.check(47.0*s, (y+40.0)*s, 6.0*s, t.on_accent);
         }
         c.text(&name, 62.0*s, (y+4.0)*s, 210.0*s, 21.0*s, 14.0*s, &f.strong, t.text, LINE);
-        c.text(&format!("{pts} G"), 275.0*s, (y+4.0)*s, 53.0*s, 21.0*s, 13.0*s, &f.body, if done { t.accent_text } else { t.muted }, LINE | DT_RIGHT);
+        if ps {c.trophy(315.0*s,(y+14.0)*s,19.0*s,trophy_color(trophy_grade(pts)));}else{c.text(&format!("{pts} G"), 275.0*s, (y+4.0)*s, 53.0*s, 21.0*s, 13.0*s, &f.body, if done { t.accent_text } else { t.muted }, LINE | DT_RIGHT);}
         c.text(&how, 62.0*s, (y+26.0)*s, 266.0*s, 27.0*s, 12.0*s, &f.body, t.muted, WRAP);
         let pct = if done { 100 } else { e.pct.min(100) };
         let bar_w = if pct > 0 && !done { 220.0 } else { 266.0 };
@@ -602,6 +619,8 @@ pub fn list_with_hint(p: &Progress, icons: &[Option<Icon>], page: usize, s: f32,
     Some(c)
 }
 
+fn trophy_grade(score:u32)->usize {if score>=40{1}else if score>=20{2}else{3}}
+fn trophy_color(g:usize)->Color {let (r,g,b)=[(180,199,230),(215,180,100),(192,200,211),(187,132,89)][g.min(3)];Color{r,g,b,a:255}}
 fn button_label(mask:u16,ps:bool)->String {
     use crate::settings as cfg;
     if !ps{return cfg::controller_name(mask);}
@@ -627,7 +646,7 @@ fn prompt(c:&mut Canvas,x:f32,y:f32,s:f32,tokens:&[String],label:&str,w:f32,them
     }
 }
 fn nav_items(p:&crate::settings::Preferences,controller:bool)->(Vec<String>,String,Vec<String>,String){
-    if controller {(pad_tokens(p.achievements_pad,p.ps_prompts),button_label(p.achievements_pad,p.ps_prompts),pad_tokens(p.settings_pad,p.ps_prompts),button_label(p.settings_pad,p.ps_prompts))}
+    if controller {(pad_tokens(p.achievements_pad,p.ps_icons()),button_label(p.achievements_pad,p.ps_icons()),pad_tokens(p.settings_pad,p.ps_icons()),button_label(p.settings_pad,p.ps_icons()))}
     else {(key_tokens(p.achievements_key),crate::settings::shortcut_name(p.achievements_key),key_tokens(p.settings_key),crate::settings::shortcut_name(p.settings_key))}
 }
 pub fn nav_target(p:&crate::settings::Preferences,controller:bool,x:f32,y:f32)->Option<bool>{
@@ -700,21 +719,23 @@ pub fn preferences(p:&crate::settings::Preferences,page:usize,selected:usize,s:f
         let seconds=p.notification_seconds();
         let entries:Vec<(&str,String,String)>=match page {
             1=>vec![
-                (tr("Controller","Controle"),button_label(p.controller,p.ps_prompts),String::new()),
+                (tr("Controller","Controle"),button_label(p.controller,p.ps_icons()),String::new()),
                 (tr("Keyboard","Teclado"),cfg::shortcut_name(p.shortcut),String::new()),
-                (tr("Controller","Controle"),button_label(p.achievements_pad,p.ps_prompts),String::new()),
+                (tr("Controller","Controle"),button_label(p.achievements_pad,p.ps_icons()),String::new()),
                 (tr("Keyboard","Teclado"),cfg::shortcut_name(p.achievements_key),String::new()),
-                (tr("Controller","Controle"),button_label(p.settings_pad,p.ps_prompts),String::new()),
+                (tr("Controller","Controle"),button_label(p.settings_pad,p.ps_icons()),String::new()),
                 (tr("Keyboard","Teclado"),cfg::shortcut_name(p.settings_key),String::new()),
-                (tr("Controller icons","Ícones do controle"),if p.ps_prompts{"PS".into()}else{"Xbox".into()},tr("PlayStation uses mapped XInput","PlayStation usa XInput emulado").into()),
+                (tr("Controller icons","Ícones do controle"),p.prompt_label().into(),cfg::new_text("Automatic or manual controller icons","Ícones automáticos ou manuais").into()),
                 (if p.controller==0{tr("Restore Xbox Guide","Restaurar Xbox Guide")}else{tr("Disable controller shortcut","Desativar atalho do controle")},String::new(),tr("Keyboard access stays available","O atalho do teclado permanece ativo").into()),reset],
             2=>vec![
                 (tr("Unlock notifications","Notificações"),on(p.notifications).into(),tr("Show achievement alerts","Exibir avisos de conquistas").into()),
                 (tr("Notification sound","Som de notificação"),on(p.sound).into(),tr("Play the achievement chime","Reproduzir som de conquista").into()),
                 (tr("Volume","Volume"),format!("{}%",p.volume_pct()),tr("Notification audio","Áudio das notificações").into()),
                 (tr("Test notification","Testar notificação"),String::new(),tr("Preview the current sound and alert","Prévia do aviso e som atuais").into()),
-                (tr("Notification position","Posição da notificação"),cfg::corner_name(p.notification_corner()).into(),tr("Corner of the game window","Canto da janela do jogo").into()),
+                (tr("Notification position","Posição da notificação"),p.position_label().into(),tr("Corner of the game window","Canto da janela do jogo").into()),
                 (tr("Notification duration","Duração da notificação"),format!("{seconds} s"),tr("Time on screen","Tempo na tela").into()),
+                (cfg::new_text("Notification style","Estilo da notificação"),p.notification_label().into(),cfg::new_text("Console style for unlocks and previews","Estilo para conquistas e prévias").into()),
+                (cfg::new_text("Test variant","Tipo de teste"),p.preview_label().into(),cfg::new_text("Select a native test animation","Selecione uma animação nativa").into()),
                 reset],
             3=>vec![
                 (tr("Interface scale","Escala da interface"),format!("{}%",p.scale_pct()),tr("Relative to the game window","Relativa à janela do jogo").into()),
@@ -722,6 +743,7 @@ pub fn preferences(p:&crate::settings::Preferences,page:usize,selected:usize,s:f
                 (tr("Panel side","Lado do painel"),if p.right_side{tr("Right","Direita")}else{tr("Left","Esquerda")}.into(),tr("Edge of the game window","Borda da janela do jogo").into()),
                 (tr("Theme","Tema"),themes.name.to_owned(),theme_desc),
                 (tr("Open themes folder","Abrir pasta themes"),String::new(),folder_desc.into()),
+                (cfg::new_text("Interface style","Estilo da interface"),p.interface_label().into(),cfg::new_text("Gamerscore or local trophies","Gamerscore ou troféus locais").into()),
                 reset],
             _=>vec![(tr("Automatic pause","Pausa automática"),on(p.pause).into(),tr("Applies next time you open","Vale na próxima abertura").into()),reset]
         };
@@ -739,7 +761,7 @@ pub fn preferences(p:&crate::settings::Preferences,page:usize,selected:usize,s:f
                 c.text(name,22.0*s,(y+5.0)*s,103.0*s,26.0*s,13.0*s,&f.body,muted,LINE);
                 let target=i/2==capture_settings;
                 let capturing=target&&(if i%2==0{pad_capture.is_some()}else{capture.is_some()});
-                let display=if !capturing{value.clone()}else if i%2==0 {match pad_capture{Some(0)=>tr("Press buttons...","Pressione os botões...").into(),Some(mask)=>button_label(mask,p.ps_prompts),None=>value.clone()}}else{match capture {Some(Some(code))=>cfg::shortcut_name(code),Some(None)=>tr("Press keys...","Pressione as teclas...").into(),None=>value.clone()}};
+                let display=if !capturing{value.clone()}else if i%2==0 {match pad_capture{Some(0)=>tr("Press buttons...","Pressione os botões...").into(),Some(mask)=>button_label(mask,p.ps_icons()),None=>value.clone()}}else{match capture {Some(Some(code))=>cfg::shortcut_name(code),Some(None)=>tr("Press keys...","Pressione as teclas...").into(),None=>value.clone()}};
                 // Controller/keycap artwork is reserved for the top navigation bar.
                 // Keep bindings and live capture feedback as plain, right-aligned text.
                 c.text(&display,126.0*s,(y+5.0)*s,174.0*s,26.0*s,if display.chars().count()>22{11.0*s}else{13.0*s},&f.body,text,LINE|DT_RIGHT);
@@ -764,7 +786,7 @@ pub fn preferences(p:&crate::settings::Preferences,page:usize,selected:usize,s:f
             c.rrect(16.0*s,(y+62.0)*s,312.0*s,s,0.0,t.divider);
         }
         if page==1 {
-            let hint=if capture_error {tr("Reserved input. Try another shortcut.","Comando reservado. Tente outro atalho.")}else if pad_capture.is_some(){if p.ps_prompts{tr("Release to save · Circle or Esc cancels","Solte para salvar · Círculo ou Esc cancela")}else{tr("Release to save · B or Esc cancels","Solte para salvar · B ou Esc cancela")}}else if capture.is_some(){tr("Release keys to save · Esc to cancel","Solte para salvar · Esc cancela")}else{tr("Select shortcut to change it","Selecione o atalho para alterá-lo")};
+            let hint=if capture_error {tr("Reserved input. Try another shortcut.","Comando reservado. Tente outro atalho.")}else if pad_capture.is_some(){if p.ps_icons(){tr("Release to save · Circle or Esc cancels","Solte para salvar · Círculo ou Esc cancela")}else{tr("Release to save · B or Esc cancels","Solte para salvar · B ou Esc cancela")}}else if capture.is_some(){tr("Release keys to save · Esc to cancel","Solte para salvar · Esc cancela")}else{tr("Select shortcut to change it","Selecione o atalho para alterá-lo")};
             c.text(hint,16.0*s,(cfg::rows_end(page)+10.0)*s,312.0*s,36.0*s,12.0*s,&f.body,t.muted,WRAP);
         }
     }
@@ -887,3 +909,6 @@ mod layout_tests {
         }
     }
 }
+
+#[path = "console_clip.rs"]
+pub mod console_clip;

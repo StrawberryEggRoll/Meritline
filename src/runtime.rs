@@ -3,6 +3,10 @@
 use crate::draw::{self, Canvas};
 #[path="input_lock.rs"]
 mod input_lock;
+#[path="isolated_toast.rs"]
+mod isolated_toast;
+#[path="console_audio.rs"]
+mod console_audio;
 use crate::state::{self, Progress};
 use crate::win::*;
 use std::ffi::{c_char, c_void, CStr};
@@ -324,6 +328,7 @@ impl Pad {
             Pad { get: (!f.is_null()).then(|| std::mem::transmute::<*mut c_void, GetPadState>(f)), guide_available }
         }
     }
+    fn connected(&self)->bool {self.get.is_some_and(|get| (0..4).any(|i|unsafe{get(i,&mut XINPUT_STATE::default())}==0))}
     fn buttons(&self) -> [u16;5] {
         let mut all = [0;5];
         all[4] = crate::sony_input::latest().unwrap_or(0);
@@ -348,17 +353,17 @@ const TOAST_OUT: f32 = 0.22;
 fn toast_origin(area: RECT, w: i32, h: i32, margin: i32, corner: crate::settings::Corner) -> (i32, i32) {
     use crate::settings::Corner;
     let right = matches!(corner, Corner::TopRight | Corner::BottomRight);
-    let bottom = matches!(corner, Corner::BottomLeft | Corner::BottomRight);
-    let x = if right { (area.right-w-margin).max(area.left) } else { (area.left+margin).min(area.right-w) };
+    let bottom = matches!(corner, Corner::BottomLeft | Corner::BottomRight | Corner::BottomCenter);
+    let x = if matches!(corner,Corner::TopCenter|Corner::BottomCenter) { area.left+(area.right-area.left-w)/2 } else if right { (area.right-w-margin).max(area.left) } else { (area.left+margin).min(area.right-w) };
     let y = if bottom { (area.bottom-h-margin).max(area.top) } else { (area.top+margin).min(area.bottom-h) };
     (x, y)
 }
 
 /// The client area that a toast uses: without the open panel, if the toast still fits there.
-fn toast_area(client: RECT, panel_w: i32, right_side: bool, toast_w: i32) -> RECT {
+fn toast_area(client: RECT, panel_w: i32, right_side: bool, _toast_w: i32) -> RECT {
     let mut area = client;
     if right_side { area.right -= panel_w } else { area.left += panel_w }
-    if area.right - area.left >= toast_w { area } else { client }
+    area
 }
 
 #[cfg(test)]
@@ -379,13 +384,14 @@ mod placement_tests {
         // The open panel's side is left out, unless the toast would not fit next to it.
         assert_eq!(toast_area(r, 344, false, 420), RECT { left: 444, ..r });
         assert_eq!(toast_area(r, 344, true, 420), RECT { right: 1356, ..r });
-        assert_eq!(toast_area(r, 1300, false, 420), r);
+        assert_eq!(toast_area(r, 1300, false, 420), RECT {left:1400,..r});
+        assert_eq!(toast_origin(toast_area(r,344,false,420),420,92,24,Corner::BottomCenter),(862,834));
         assert_eq!(toast_area(r, 0, true, 420), r);
     }
 }
 
 fn ui(rx: Receiver<(u32, u32)>) {
-    log("MERITLINE 1.2.0 PREVIEW 5 LIVE OVERLAY (NO AUTO PAUSE) + NATIVE HID + THEMES: startup");
+    log("MERITLINE 1.3.0 FIX13 ISOLATED HOST: startup (no in-process WebView2)");
     log("toast preview hotkey: Ctrl+Shift+Alt+T (visual/audio only; panel may be open)");
     let class = wide("VictoryAchievements");
     let wc = WNDCLASSW { style: 0, wndproc, cls_extra: 0, wnd_extra: 0, instance: unsafe { GetModuleHandleW(std::ptr::null()) },
@@ -417,6 +423,14 @@ fn ui(rx: Receiver<(u32, u32)>) {
     let mut game: HANDLE = std::ptr::null_mut();
     let mut last_find = Instant::now() - Duration::from_secs(10);
     let mut queue: std::collections::VecDeque<(usize,bool)> = Default::default();
+    let mut web_clip: Option<isolated_toast::Clip> = None;
+    // Freeze the variant once (including Random) while the isolated renderer warms up.
+    let mut pending_console: Option<(usize,bool,String,Instant)> = None;
+    let mut web_service: Option<isolated_toast::Service> = None;
+    let mut web_disabled=std::env::var("MERITLINE_NATIVE_ONLY").ok().as_deref()==Some("1");
+    let boot_guard=Instant::now()+Duration::from_secs(12);
+    let mut focus_since: Option<Instant>=None;
+    let mut console_audio: Vec<u16> = Vec::new(); // kept alive until playback is stopped
     let mut toast: Option<(Canvas, Instant, f32, f32)> = None; // canvas, start, scale, seconds held
     let mut list_open = false;
     let mut was_open = false;
@@ -445,6 +459,10 @@ fn ui(rx: Receiver<(u32, u32)>) {
     let mut capture_error=false;
     let mut pad_capture:Option<(Instant,crate::settings::PadCapture)>=None;
     let mut controller_hint=false;
+    let mut device_poll=Instant::now()-Duration::from_secs(2);
+    let mut sony_press=Instant::now()-Duration::from_secs(2);
+    let mut last_home=Instant::now()-Duration::from_secs(2);
+    let mut home_held=false;
     let mut prev_pad = [0u16;5];
     let mut last_locale = Instant::now() - Duration::from_secs(5);
     let mut previous_locale_read: Option<Option<(crate::locale::Locale,u32)>> = None;
@@ -521,6 +539,15 @@ fn ui(rx: Receiver<(u32, u32)>) {
 
         let rect = client(game);
         let focused = !game.is_null() && unsafe { GetForegroundWindow() } == game;
+        if focused && rect.is_some(){if focus_since.is_none(){focus_since=Some(Instant::now());}}else{focus_since=None;}
+        if web_service.as_ref().map(|s| !s.alive()).unwrap_or(false) {
+            log("FIX13 host stopped; console visuals unavailable until next game launch");
+            web_service=None;web_disabled=true;
+        }
+        if !web_disabled && web_service.is_none() && Instant::now()>=boot_guard && focus_since.map(|t|t.elapsed()>=Duration::from_secs(3)).unwrap_or(false) {
+            web_service=isolated_toast::Service::warm(game as usize);
+            if web_service.is_none(){web_disabled=true;}
+        }
         let rect_key = rect.map(|r| (r.left,r.top,r.right,r.bottom));
         if rect_key != last_list_rect { list_dirty = true; last_list_rect = rect_key; }
 
@@ -532,11 +559,29 @@ fn ui(rx: Receiver<(u32, u32)>) {
             key(0x75),key(0x26),key(0x28),key(0x25),key(0x27),key(0x0d),key(0x09),ctrl&&shift&&alt&&!win&&key(0x77),key(0x1b),key(0x08)];
         let pressed = |i: usize| focused && keys[i] && !prev_keys[i];
         let b = pad.buttons();
-        let guide_available = pad.guide_available || crate::sony_input::latest().is_some();
+        let sony=crate::sony_input::latest().is_some();
+        let guide_available = pad.guide_available || sony;
+        // Physical Sony wins if a mapped XInput controller reports the same press.
+        let sony_edge=sony && b[4]&!prev_pad[4]!=0;
+        let xbox_edge=(0..4).any(|i|b[i]&!prev_pad[i]!=0);
+        let old_device=crate::settings::device();
+        let mut device=old_device;
+        if focused && sony_edge {device=2;sony_press=Instant::now();} else if focused && xbox_edge && (!sony||sony_press.elapsed()>Duration::from_millis(300)) {device=1;}
+        if device_poll.elapsed()>=Duration::from_secs(1) {
+            device_poll=Instant::now();
+            let xbox=pad.connected();
+            if sony && (device==0 || !xbox){device=2;}else if !sony{device=if xbox{1}else{0};}
+        }
+        if crate::settings::set_device(device){list_dirty=true;log(&format!("console device: {device}"));}
         use crate::settings as cfg;
         let pad_down = |mask: u16| focused && cfg::controller_edge(mask,b,prev_pad);
         let pad_binding=cfg::effective_controller(prefs.controller,guide_available);
-        let controller_pressed=pad_down(pad_binding);
+        // Physical and virtual DS4Windows Guide reports may arrive on different polls.
+        let any_home=b.iter().any(|v|v&PAD_GUIDE!=0);
+        let home_edge=focused && any_home && !home_held && last_home.elapsed()>=Duration::from_millis(350);
+        home_held=any_home;
+        let controller_pressed=if pad_binding==PAD_GUIDE{home_edge}else{pad_down(pad_binding)};
+        if controller_pressed && pad_binding==PAD_GUIDE {last_home=Instant::now();log(if b[4]&PAD_GUIDE!=0{"FIX13 controller: PS/Guide edge (Sony HID)"}else{"FIX13 controller: PS/Guide edge (XInput/virtual pad)"});}
         let mods=(if ctrl{cfg::CTRL}else{0})|(if shift{cfg::SHIFT}else{0})|(if alt{cfg::ALT}else{0});
         let shortcut_held=cfg::shortcut_held(prefs.shortcut,mods,win,key);
         let keyboard_pressed=focused&&shortcut_held&&!prev_shortcut;
@@ -636,7 +681,7 @@ fn ui(rx: Receiver<(u32, u32)>) {
                     } else if settings_page==1&&(settings_row<6&&settings_row%2==1) {
                         if pressed(13)||pad_down(0x1000){capture_settings=settings_row/2;capture=Some((Instant::now(),false,None));capture_error=false;}
                     } else if settings_page==1&&settings_row>=6 {
-                        if settings_row==6||pressed(13)||pad_down(0x1000){prefs.change_page(1,settings_row,1);}
+                        if settings_row==6 {prefs.change_page(1,settings_row,if left{-1}else{1});}else if pressed(13)||pad_down(0x1000){prefs.change_page(1,settings_row,1);}
                     } else if settings_page==2&&settings_row==3 {
                         if pressed(13)||pad_down(0x1000){preview_requested=true;}
                     } else if settings_page==3&&settings_row==cfg::FOLDER_ROW {
@@ -673,14 +718,14 @@ fn ui(rx: Receiver<(u32, u32)>) {
         if prefs != before_prefs {
             prefs_saved=prefs.save(); list_dirty=true;
             log(&format!("settings changed: {prefs:?}; registry saved={prefs_saved}"));
-            if before_prefs.notifications && !prefs.notifications { queue.clear(); toast=None; toast_last_frame=None; unsafe {ShowWindow(toast_win,0); PlaySoundW(std::ptr::null(),std::ptr::null_mut(),0); } }
+            if before_prefs.notifications && !prefs.notifications { web_clip=None; pending_console=None; queue.clear(); toast=None; toast_last_frame=None; unsafe {ShowWindow(toast_win,0); PlaySoundW(std::ptr::null(),std::ptr::null_mut(),0); } }
             else if !prefs.sound || prefs.volume==0 {unsafe {PlaySoundW(std::ptr::null(),std::ptr::null_mut(),0);}}
         }
         // Replay the real toast locally without modifying achievement state.
         // Keep the same queue and rendering/audio path, even with the drawer open.
         // Ignore repeat presses while a real or preview toast is pending/visible.
         if preview_requested || (capture.is_none() && pad_capture.is_none() && pressed(3)) {
-            if rect.is_none() || toast.is_some() || !queue.is_empty() {
+            if rect.is_none() || toast.is_some() || pending_console.is_some() || web_clip.is_some() || !queue.is_empty() {
                 log("toast preview skipped: game window unavailable or toast busy");
             } else {
                 queue.push_back((0,true)); // id 1: visual/audio preview only
@@ -763,10 +808,42 @@ fn ui(rx: Receiver<(u32, u32)>) {
             } else {input_lock::set(game);}
         } else {input_lock::set(std::ptr::null_mut());}
         input_lock::poll_sdl();
-        // toast
-        if toast.is_none() {
+        // Out-of-process renderer: asynchronous events only, no COM/WebView2 in LARP.
+        let mut web_event=None;
+        if let Some(c)=web_clip.as_mut(){
+            if !focused||rect.is_none(){web_event=Some(isolated_toast::Event::Cancelled);}
+            else if let Some(r)=rect{
+                let cw=(r.right-r.left) as f32;let ch=(r.bottom-r.top) as f32;
+                let panel_w=if list_open{(draw::PANEL_W*draw::drawer_geometry(cw,ch).0*prefs.scale_pct() as f32/100.0).round() as i32}else{0};
+                let area=toast_area(r,panel_w,prefs.right_side,c.width);
+                web_event=c.tick(area,prefs.corner_for(c.style),cw,ch);
+            }
+        }
+        match web_event {
+            Some(isolated_toast::Event::Started)=>{
+                log("FIX13 original HTML: started");
+                if prefs.sound&&prefs.volume>0&&!console_audio.is_empty(){unsafe{PlaySoundW(console_audio.as_ptr(),std::ptr::null_mut(),0x4|0x1|0x2);}}
+            }
+            Some(isolated_toast::Event::Failed)=>{
+                log("FIX13 original HTML failed; notification skipped, progress preserved; no visual fallback");
+                web_clip=None;web_service=None;web_disabled=true;
+                unsafe{PlaySoundW(std::ptr::null(),std::ptr::null_mut(),0);}
+            }
+            Some(isolated_toast::Event::Done)|Some(isolated_toast::Event::Cancelled)=>{
+                log("FIX13 original HTML: finished/cancelled");web_clip=None;
+                unsafe{PlaySoundW(std::ptr::null(),std::ptr::null_mut(),0);}
+            }
+            None=>{}
+        }
+        // Select exactly one visual path. The console path never calls the native renderer.
+        if toast.is_none() && pending_console.is_none() && web_clip.is_none() {
             if let (true, Some((id,preview)), Some(r)) = (focused, queue.front().copied(), rect) {
                 queue.pop_front();
+                let variant=if preview{prefs.preview_variant()}else{crate::data::LIST.get(id).and_then(|a|draw::console_clip::unlock_variant(prefs.effective_notification(),a.1))};
+                if let Some(v)=variant {
+                    pending_console=Some((id,preview,v.to_owned(),Instant::now()+Duration::from_secs(40)));
+                    log(&format!("FIX13 console queued: {v} id={} preview={preview}",id+1));
+                } else {
                 let s = draw::fit_scale((r.right-r.left) as f32,(r.bottom-r.top) as f32,draw::TOAST_W,draw::TOAST_H);
                 if let Some(c) = draw::toast_with_preview(id, icons.get(id).and_then(|i| i.as_ref()), s,preview,themes.theme()) {
                     log(&format!("toast queued: id={}",id+1));
@@ -774,7 +851,27 @@ fn ui(rx: Receiver<(u32, u32)>) {
                     toast_last_frame = None;
                     if prefs.sound && prefs.volume>0 { unsafe { PlaySoundW(sound_w[prefs.volume].as_ptr(), std::ptr::null_mut(), 0x4 | 0x1 | 0x2) }; }
                 } else { log("toast render unavailable; progress preserved"); }
+                }
             }
+        }
+        // Wait for READY, bounded by a deadline; never replace a console toast with native art.
+        if let Some((id,preview,variant,deadline))=pending_console.take() {
+            if web_disabled || Instant::now()>=deadline {
+                log(&format!("FIX13 console skipped: {variant} id={} renderer unavailable or warm-up timed out; progress preserved",id+1));
+            } else if let (true,Some(r),Some(service))=(focused,rect,web_service.as_ref()) {
+                if service.ready() {
+                    let cw=(r.right-r.left) as f32;let ch=(r.bottom-r.top) as f32;
+                    let panel_w=if list_open{(draw::PANEL_W*draw::drawer_geometry(cw,ch).0*prefs.scale_pct() as f32/100.0).round() as i32}else{0};
+                    let area=toast_area(r,panel_w,prefs.right_side,0);
+                    let style=if variant.starts_with("xbox-"){2}else if variant.starts_with("ps4-"){3}else{4};
+                    if let Some(w)=isolated_toast::Clip::launch(service,&variant,id,preview,prefs.notification_seconds(),area,prefs.corner_for(style),cw,ch){
+                        unsafe{PlaySoundW(std::ptr::null(),std::ptr::null_mut(),0);}
+                        console_audio=if prefs.sound&&prefs.volume>0{console_audio::audio(&variant,prefs.volume).unwrap_or_else(||{log(&format!("FIX13 reference audio unavailable for {variant}; synthesized AUDIO only"));draw::console_clip::audio_for_variant(&variant,prefs.volume).unwrap_or_default()})}else{Vec::new()};
+                        log(&format!("FIX13 isolated HTML queued: {variant} id={} preview={preview}",id+1));
+                        web_clip=Some(w);
+                    }else{log(&format!("FIX13 console skipped: {variant}; launch unavailable; no visual fallback"));}
+                }else{pending_console=Some((id,preview,variant,deadline));}
+            }else{pending_console=Some((id,preview,variant,deadline));}
         }
         if let Some((c, t0, s, hold)) = &toast {
             let (t, hold) = (t0.elapsed().as_secs_f32(), *hold);
@@ -787,7 +884,8 @@ fn ui(rx: Receiver<(u32, u32)>) {
                     let (cw, ch) = ((r.right-r.left) as f32, (r.bottom-r.top) as f32);
                     let panel_w = if list_open { (draw::PANEL_W*draw::drawer_geometry(cw,ch).0*prefs.scale_pct() as f32/100.0).round() as i32 } else { 0 };
                     let area = toast_area(r, panel_w, prefs.right_side, c.w);
-                    let (x, y) = toast_origin(area, c.w, c.h, margin, prefs.notification_corner());
+                    if area.right-area.left<c.w {unsafe{ShowWindow(toast_win,0);}toast_last_frame=None;std::thread::sleep(Duration::from_millis(16));continue;}
+                    let (x, y) = toast_origin(area, c.w, c.h, margin, prefs.corner_for(1));
                     let frame = (x,y,((a*255.0) as u8).max(1));
                     // During the hold, don't upload the same unchanged bitmap at 60 FPS.
                     if toast_last_frame != Some(frame) {
@@ -800,7 +898,7 @@ fn ui(rx: Receiver<(u32, u32)>) {
             }
         }
 
-        std::thread::sleep(Duration::from_millis(if toast.is_some() || list_open || capture.is_some() || pad_capture.is_some() || release_deadline.is_some() { 16 } else { 40 }));
+        std::thread::sleep(Duration::from_millis(if toast.is_some() || pending_console.is_some() || web_clip.is_some() || list_open || capture.is_some() || pad_capture.is_some() || release_deadline.is_some() { 16 } else { 40 }));
     }
 }
 

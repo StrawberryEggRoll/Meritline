@@ -147,3 +147,12 @@ mod tests {
         }
     }
 }
+
+/// Decode one locally exported notification frame on the UI thread.
+pub fn load_preview_frame(path:&std::path::Path)->Option<Icon>{
+    unsafe {
+        let mut factory=std::ptr::null_mut();
+        if CoCreateInstance(&CLSID_WIC_FACTORY,std::ptr::null_mut(),1,&IID_WIC_FACTORY,&mut factory)<0{return None;}
+        let image=decode_file(factory,path);release(factory);image
+    }
+}
