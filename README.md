@@ -14,7 +14,8 @@ Meritline brings real-time achievement tracking, native controller navigation, u
 
 No external launcher. No separate overlay installation. Just play.
 
-<img src=".github/meritline-notifications-animated.svg" width="100%" alt="Meritline">
+<img width="1795" height="977" alt="image" src="https://github.com/user-attachments/assets/0ca5d315-21ca-4d1d-8d34-9c23209ff131" />
+
 
 
 
