@@ -6,6 +6,7 @@
 [![Releases](https://img.shields.io/badge/View-Releases-24292e?style=for-the-badge&logo=github)](https://github.com/iamdopamine/Meritline/releases)
 [![Rust](https://img.shields.io/badge/Built%20with-Rust-orange?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
 [![Follow on X](https://img.shields.io/badge/Follow-@IamDopamine__-000000?style=for-the-badge&logo=x&logoColor=white)](https://x.com/IamDopamine_)
+[![Join our Fluxer](https://img.shields.io/badge/Join%20our%20Community-Fluxer-5865F2?style=for-the-badge)](https://fluxer.gg/l3UV92ZY)
 
 A native, lightweight achievement overlay for unofficial GTA VI PC runtimes, designed to restore the console achievement experience on PC.
 
@@ -437,9 +438,17 @@ Meritline is an unofficial community project. It is not affiliated with, endorse
 
 Achievements are tracked locally and do not grant official Xbox Gamerscore.
 
+## Community
+
+Join our Fluxer community to share feedback, report bugs,
+discuss new features and follow Meritline's development.
+
+[Join our Fluxer community](https://fluxer.gg/l3UV92ZY)
+
 ## Support the Project
 
 If you enjoy Meritline, consider leaving a star on GitHub. Bug reports, feedback and contributions are welcome through [Issues](https://github.com/iamdopamine/Meritline/issues) and [Pull Requests](https://github.com/iamdopamine/Meritline/pulls).
+
 
 ---
 
