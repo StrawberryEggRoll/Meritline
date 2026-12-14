@@ -5,45 +5,35 @@
 [![Download Meritline](https://img.shields.io/badge/Download-Meritline-107C10?style=for-the-badge&logo=github)](https://github.com/iamdopamine/Meritline/releases)
 [![Releases](https://img.shields.io/badge/View-Releases-24292e?style=for-the-badge&logo=github)](https://github.com/iamdopamine/Meritline/releases)
 [![Rust](https://img.shields.io/badge/Built%20with-Rust-orange?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
-[![License](https://img.shields.io/badge/Code%20License-MIT-blue?style=for-the-badge)](LICENSE)
 [![Follow on X](https://img.shields.io/badge/Follow-@IamDopamine__-000000?style=for-the-badge&logo=x&logoColor=white)](https://x.com/IamDopamine_)
 
 A native, lightweight achievement overlay for unofficial GTA VI PC runtimes, designed to restore the console achievement experience on PC.
 
 Meritline brings real-time achievement tracking, native controller navigation, unlock notifications, automatic localization and customizable themes into a minimal, standalone plugin. Browse your achievements while the game continues running in the background, without opening its pause menu.
 
-No external launcher. No additional application. Just play.
+No external launcher. No separate overlay installation. Just play.
 
 <img width="1600" height="866" alt="image" src="https://github.com/user-attachments/assets/c6b2cf89-bc74-4233-a7cb-840d66875708" />
 
 
 ---
 
-## What's New in v1.2.0
+## What's New in v1.3.0
 
-A more seamless achievement experience, built with the community.
+A more authentic console achievement experience, with greater control over how every unlock is celebrated.
 
-- **Live overlay:** the game continues running while the achievements panel is open. Automatic game pause has been removed.
-- **Adaptive input isolation:** on compatible runtime builds, game input is blocked while navigating Meritline and restored when the panel closes.
-- **Native PlayStation input:** direct DualSense and DualSense Edge digital button detection, including the PS button, without requiring XInput emulation for the overlay.
-- **Theme system:** Classic, Dusk, Midnight and shareable custom themes. Classic remains the default, preserving Meritline's original visual identity.
-- **Layout customization:** dock the achievements panel on either side of the game window.
-- **Notification customization:** choose a screen corner and notification duration, in addition to sound and volume.
-- **Wine and Proton improvements:** improved font selection and fallback for the native interface.
-- **Internal improvements:** reworked local achievement storage and expanded input-isolation diagnostics.
+- **Four notification styles:** Meritline, Xbox Series X|S, PlayStation 5 and PlayStation 4.
+- **Console-style animations:** distinct unlock and rarity animations, including Xbox rare and mythic achievements and PlayStation platinum trophies.
+- **Notification audio:** dedicated Xbox, PS4 and PS5 sounds embedded in the release DLL, with adjustable volume.
+- **Isolated notification renderer:** a preloaded WebView2 helper runs outside the game process to improve responsiveness and avoid initializing WebView2 inside the game.
+- **PlayStation input improvements:** expanded native HID report handling and PS button detection for DualSense, DualSense Edge and DualShock 4.
+- **Experimental DS4Windows support:** improved handling of controller input paths; physical device and virtual controller compatibility still require community testing.
+- **Adaptive input isolation:** improved blocking of recognized controller input paths while the overlay is open.
+- **Interface customization:** existing themes, panel positioning, notification positioning, duration and configurable shortcuts are retained.
 
-Existing achievement progress and settings are retained. All core functionality is still delivered in a single DLL.
+Existing achievement progress and settings are retained. The release is still distributed as a single `Achievements.dll`.
 
-See [Releases](https://github.com/iamdopamine/Meritline/releases) for available precompiled builds. The v1.2.0 source is being prepared for the stable release; controller and runtime compatibility may vary.
-
-## Community Contributions
-
-Special thanks to the community members who helped make v1.2.0 possible:
-
-- **SardineCat** for testing and validating native DualSense Edge support, sharing diagnostic logs and reporting controller input conflicts.
-- **[Stebulous](https://github.com/Stebulous)** for the theme system, customizable panel and notification layouts, and Wine/Proton font compatibility improvements ([PR #2](https://github.com/iamdopamine/Meritline/pull/2)).
-
-As a UI/UX designer, my goal is to deliver a consistent, intuitive and enjoyable experience. Your contributions and feedback help shape Meritline's development.
+See [Releases](https://github.com/iamdopamine/Meritline/releases) for available precompiled builds.
 
 ## Features
 
@@ -60,7 +50,7 @@ As a UI/UX designer, my goal is to deliver a consistent, intuitive and enjoyable
 
 - Clean, full-height sidebar with compact achievement entries.
 - Achievement artwork, descriptions and progress indicators.
-- Minimal unlock notifications and achievement notification sound.
+- Four selectable notification styles with dedicated unlock animations and sounds.
 - Smooth, subtle transitions.
 - Top navigation bar with trophy and settings icons.
 - Button prompts that reflect the configured navigation shortcuts.
@@ -73,7 +63,7 @@ All preferences can be changed directly inside Meritline using a controller, key
 | Category | Options |
 |---|---|
 | Controls | Open/close shortcuts, Achievements and Settings navigation shortcuts, Xbox/PlayStation prompt style, optional controller opening shortcut. |
-| Notifications | Unlock alerts, sound, volume, position, duration and test notification. |
+| Notifications | Unlock alerts, notification style, sound, volume, position, duration and test notification. |
 | Interface | Overlay scale and opacity, panel side, theme and a shortcut to the themes folder. |
 
 Select a shortcut, press the desired supported key or controller button combination, and release it to save. Conflicting or reserved shortcuts are rejected. Preferences can be restored independently in each category without resetting achievements.
@@ -127,7 +117,7 @@ Automatic game-language detection has been validated for English and Brazilian P
 
 [![Download Achievements.dll](https://img.shields.io/badge/Download-Achievements.dll-107C10?style=for-the-badge&logo=github)](https://github.com/iamdopamine/Meritline/releases)
 
-1. Download `Achievements.dll` from the desired [release](https://github.com/iamdopamine/Meritline/releases). Keep the accompanying MIT license notice with the distribution.
+1. Download `Achievements.dll` from the desired [release](https://github.com/iamdopamine/Meritline/releases). Keep any notices supplied with the release.
 2. Make sure your compatible runtime is installed and configured.
 3. Close the game and place the DLL inside the runtime's `mods` directory, replacing any previous Meritline DLL.
 4. Launch the game normally.
@@ -141,7 +131,7 @@ Runtime/
     └── Achievements.dll
 ```
 
-No additional installer, compilation or external application is required when using a precompiled release. The plugin is loaded automatically by the runtime.
+No additional overlay installer or compilation is required when using a precompiled release. The plugin is loaded automatically by the runtime. Console notification sounds and the notification helper are embedded in the DLL. Console notification styles require the Microsoft Edge WebView2 Runtime on Windows.
 
 ## Building from Source
 
@@ -152,7 +142,10 @@ The source code is publicly available for transparency, community contributions,
 - Windows 10 or Windows 11 (64-bit).
 - [Git](https://git-scm.com/downloads).
 - [Rust](https://rustup.rs/) stable toolchain.
-- [Visual Studio C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the Desktop development with C++ workload and Windows SDK.
+- [Visual Studio C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the **Desktop development with C++** workload and Windows SDK.
+- [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
+- Internet access for Rust dependencies and the WebView2 SDK, unless already available locally.
+- Compatible notification renderer HTML inputs (see below).
 
 ### Clone the Repository
 
@@ -171,35 +164,83 @@ rustup default stable
 rustup target add x86_64-pc-windows-msvc
 ```
 
-### Compile
+### Prepare the Notification Resources
+
+All six notification WAV files are included in `assets/audio/`. The build validates and embeds them automatically. No separate audio setup is required.
+
+Create the local renderer directory:
 
 ```powershell
-cargo build --locked --release --target x86_64-pc-windows-msvc --lib
+New-Item -ItemType Directory -Force private-assets/web | Out-Null
 ```
+
+Place authorized, Meritline-compatible `playstation-renderer.html` and `xbox-renderer.html` in `private-assets/web/`. The renderers must implement the `meritlinePlay`, `meritlineClear` and Xbox positioning interfaces used by `renderer/web/host.html`.
+
+```text
+Meritline/
+  Build.ps1
+  Cargo.toml
+  Cargo.lock
+  src/
+  renderer/
+  assets/audio/
+    xbox-normal.wav
+    xbox-rare.wav
+    xbox-mythic.wav
+    ps4.wav
+    ps5.wav
+    ps5-platinum.wav
+  private-assets/web/
+    playstation-renderer.html
+    xbox-renderer.html
+```
+
+Only the renderer inputs still need to be supplied separately. Users of the precompiled DLL do not need any additional files.
+
+
+### Compile
+
+From the repository root, run:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Build.ps1
+```
+
+The build script automatically downloads the pinned WebView2 SDK (1.0.2849.39) if needed, compiles the separate C++ notification host, embeds the host and all six notification sounds into the Rust library, runs the automated tests and builds the release DLL.
 
 Once compilation completes successfully, the DLL will be available at:
 
 ```text
-target\x86_64-pc-windows-msvc\release\achievements.dll
+dist\Achievements.dll
 ```
 
-Copy the generated DLL into your runtime's `mods` directory as `Achievements.dll`. Make sure the game is closed before replacing an existing DLL.
+The script prints `Build OK` and the SHA-256 hash of the resulting DLL. Copy the DLL into your runtime's `mods` directory. Make sure the game is closed before replacing an existing DLL.
 
-No custom build script is required. Achievement artwork, localization catalogs and button prompt resources are embedded in the DLL at build time.
+If you keep the inputs in a different directory, specify their paths:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Build.ps1 -RendererDir "D:\MeritlineAssets\web" -AudioDir "D:\MeritlineAssets\audio"
+```
+
+Use `-WebViewSdk` with the extracted local SDK directory to build without downloading the SDK again. See [the detailed build guide](docs/BUILD.md) for additional information.
 
 ### Running Tests
+
+The build script runs the tests automatically. After running it to generate the embedded assets, you can run the Rust tests independently:
 
 ```powershell
 cargo test --locked --target x86_64-pc-windows-msvc --lib
 ```
 
+The v1.3.0 release build passed all 59 automated tests, including achievement storage, localization, layout, audio processing and simulated PlayStation USB/Bluetooth reports. Automated tests do not replace real-controller compatibility testing.
+
 ### Source Code Transparency
 
-Users are encouraged to inspect the implementation, report issues and compile their own binaries. Independent builds may differ from the published DLL due to compiler versions, source revisions and build environments.
+Users are encouraged to inspect the implementation, report issues and compile their own binaries. Independent builds may differ from the published DLL due to compiler versions, source revisions, build inputs and build environments.
 
 ## Controls
 
-The following are the default controls for v1.2.0. Opening and top navigation shortcuts can be customized in Settings.
+The following are the default controls for v1.3.0. Opening and top navigation shortcuts can be customized in Settings.
 
 | Action | Xbox / XInput | PlayStation | Keyboard |
 |---|---|---|---|
@@ -218,11 +259,13 @@ Mouse users can click the trophy and settings tabs and interact directly with se
 
 ### Native PlayStation Controller Support
 
-DualSense and DualSense Edge controllers can now provide digital overlay input directly through Windows HID, including PS, D-Pad, face and shoulder buttons. Native DualSense Edge support was validated with community testing by SardineCat.
+DualSense and DualSense Edge controllers can provide digital overlay input directly through Windows HID, including PS, D-Pad, face and shoulder buttons. Version 1.3.0 adds experimental support for DualShock 4 report formats and DS4Windows configurations.
 
-Connect your controller and press the PS button to open Meritline using the default shortcut. Select the PlayStation icon style under **Settings → Controls** for the corresponding button artwork.
+Connect your controller and press the PS button to open Meritline using the default shortcut when the button is detected. Select the PlayStation icon style under **Settings → Controls** for the corresponding button artwork.
 
-USB is the recommended connection for testing. Extended Bluetooth reports are implemented, but Bluetooth compatibility still requires further in-game validation. Basic Bluetooth reports are not supported by the current native reader. DualShock 4 and other controllers without an XInput mapping are not yet supported natively. This feature provides overlay navigation; it does not add game-wide controller support, adaptive triggers or haptics.
+USB is recommended for troubleshooting. Basic and extended Bluetooth report handling has been expanded, but additional physical-controller testing is needed. DS4Windows profiles and HidHide may affect PS/Guide button detection; use the keyboard shortcut if the opening button is unavailable. Input isolation also depends on the runtime and controller input path.
+
+This feature provides overlay navigation; it does not add game-wide controller support, adaptive triggers or haptics.
 
 ### Notification Preview and Recovery
 
@@ -253,7 +296,7 @@ When switching between compatible runtime builds, preserve your existing saves a
 
 ## Themes
 
-A theme sets the colors, gradients, fonts and corner radii of the panel, the settings pages and the unlock notification.
+A theme sets the colors, gradients, fonts and corner radii of the panel, the settings pages and the original Meritline unlock notification. The console notification styles use their own visual layouts.
 Each theme is a plain-text `.ini` file, so you can share a theme as one file.
 
 Meritline includes three themes:
@@ -331,7 +374,7 @@ If you build from source, the `render` example draws the panel pages, the settin
 cargo run --locked --target x86_64-pc-windows-msvc --example render -- "$env:TEMP\meritline-preview" themes\classic.ini
 ```
 
-Without a theme file, the example uses the built-in theme.
+Without a theme file, the example uses the built-in theme. This previews the native interface, not the separate console notification renderer. Run the build script first to prepare embedded assets.
 
 ## Compatibility
 
@@ -340,7 +383,7 @@ Meritline is designed for compatible Windows x64 runtimes with native plugin-loa
 - Xbox Series S profile and AMD hardware tested with LARP AMD 4.6.1 during development.
 - Xbox Series X profile and additional runtime versions require further testing.
 - Xbox/XInput controllers and keyboard/mouse navigation.
-- Native Windows HID input for DualSense and DualSense Edge digital overlay navigation; DualSense Edge validated by community testing. USB is recommended; extended Bluetooth compatibility needs more testing.
+- Native Windows HID input for DualSense and DualSense Edge digital overlay navigation, with experimental DualShock 4 and DS4Windows support. USB is recommended; Bluetooth and virtual controller configurations need further testing.
 - Wine/Proton font fallback improvements; native PlayStation HID support and input isolation under Wine/Proton require further validation.
 - Adaptive input isolation checks the host and supported input paths before installing hooks. Game input may still reach the game on unsupported or partially supported configurations.
 - The overlay no longer sends automatic pause or resume commands.
@@ -351,13 +394,13 @@ The plugin includes compatibility checks intended to prevent unsupported hooks f
 
 Meritline is designed to minimize its impact on gameplay.
 
-- Native Rust implementation with no embedded browser or WebView.
-- No external overlay application.
+- Native Rust implementation for tracking, the sidebar, settings and the original Meritline notification style.
+- Console notifications use an isolated, preloaded WebView2 helper bundled in the DLL, rather than loading WebView2 into the game process.
 - Embedded, compressed controller and keyboard prompt resources.
 - Cached prompt rendering and event-driven achievement tracking.
 - Lightweight native rendering.
 
-No significant performance impact was observed during initial testing; detailed benchmarks are pending. Meritline does not change graphics presets, shader caches, FSR settings or game save files.
+Meritline is designed to minimize gameplay overhead; detailed benchmarks for the new console renderer are pending. Meritline does not change graphics presets, shader caches, FSR settings or game save files.
 
 ## Privacy
 
@@ -379,31 +422,19 @@ Achievement progress and preferences are stored locally. Meritline does not requ
 - [x] Adaptive input isolation and live overlay without automatic pause
 - [x] Custom panel position, notification position and duration
 - [ ] Wider input isolation compatibility across runtime builds
-- [ ] Additional native controller support, including DualShock 4
+- [x] Four selectable notification styles and embedded console audio
+- [x] Experimental DualShock 4 report handling and DS4Windows input improvements
+- [ ] Physical DualShock 4 and DS4Windows compatibility validation
 - [ ] Extended Bluetooth and Wine/Proton controller validation
 - [ ] Full language mapping validation
 - [ ] Additional runtime compatibility testing
 - [ ] Detailed performance benchmarks
 
-## License and Credits
-
-The underlying source code is licensed under the MIT License. See [LICENSE](LICENSE) for the full license and existing copyright notices. Preserve these notices when redistributing the source or binaries.
-
-Achievement names and conditions were based on community-maintained GTA Wiki content licensed under CC BY-SA 3.0. Achievement artwork belongs to its respective copyright holders and is not covered by the MIT License.
-
-Button prompt artwork is based on the following Figma Community resources:
-
-- [Controller Prompts](https://www.figma.com/design/wOx2bzKtjdtztF5PVZRhxp/Controller-Prompts--Community-)
-- [Xbox Controller Icons Free](https://www.figma.com/design/rgUEsC6dYFyaiwCaeR751y/Xbox-Controller-Icons-Free--Community-)
-- [PlayStation Controller Icons](https://www.figma.com/design/NWtUGHh6dmepBMCRAgvrRz/PlayStation-Controller-Icons--Community-)
-
-Third-party graphical assets are subject to their respective terms and are not automatically covered by the project's MIT code license.
-
 ## Disclaimer
 
 Meritline is an unofficial community project. It is not affiliated with, endorsed by, or sponsored by Microsoft, Xbox, Sony, PlayStation, Rockstar Games or Take-Two Interactive.
 
-Achievements are tracked locally and do not grant official Xbox Gamerscore. Users are responsible for ensuring that their use of this software complies with applicable licenses and terms.
+Achievements are tracked locally and do not grant official Xbox Gamerscore.
 
 ## Support the Project
 
@@ -412,8 +443,3 @@ If you enjoy Meritline, consider leaving a star on GitHub. Bug reports, feedback
 ---
 
 **Meritline. Every achievement matters.**
-
-
-## v1.3.0
-
-See [release notes](docs/RELEASE-1.3.0.md), [build instructions](docs/BUILD.md) and [third-party notices](THIRD_PARTY_NOTICES.md). Includes experimental PlayStation controller and DS4Windows input fixes; hardware validation is pending.

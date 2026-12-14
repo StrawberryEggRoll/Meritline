@@ -1,4 +1,4 @@
-param([string]$RendererDir="$PSScriptRoot\private-assets\web",[string]$AudioDir="$PSScriptRoot\private-assets\audio",[string]$WebViewSdk="")
+param([string]$RendererDir="$PSScriptRoot\private-assets\web",[string]$AudioDir="$PSScriptRoot\assets\audio",[string]$WebViewSdk="")
 $ErrorActionPreference='Stop'
 $Repo=$PSScriptRoot
 $src=Join-Path $Repo 'src'
@@ -67,7 +67,7 @@ Copy-Item -LiteralPath $hostExe -Destination (Join-Path $assets 'MeritlineToastH
 foreach($name in @('xbox-normal.wav','xbox-rare.wav','xbox-mythic.wav','ps4.wav','ps5.wav','ps5-platinum.wav')){
  $from=Join-Path $AudioDir $name;$to=Join-Path $assets $name
  if(IsPcm16 $from){Copy-Item -LiteralPath $from -Destination $to -Force;Write-Host "AUDIO OK: $name"}
- else{[IO.File]::WriteAllBytes($to,[byte[]]@());Write-Warning "AUDIO FALLBACK: $name (synthetic)"}
+ else{throw "Missing or invalid notification audio: $from"}
 }
 $oldEncoded=$env:CARGO_ENCODED_RUSTFLAGS;$oldRust=$env:RUSTFLAGS;$oldTarget=$env:CARGO_TARGET_DIR
 $buildDir=Join-Path $Repo 'target\release-build'

@@ -4,12 +4,12 @@ Install Git, Rust (MSVC x64 target), Visual Studio Build Tools with Desktop deve
 
 The console renderers are intentionally not distributed with this source preparation kit. Provide authorized compatible `playstation-renderer.html` and `xbox-renderer.html` in `private-assets/web/` (or pass `-RendererDir`). These must expose `meritlinePlay`, `meritlineClear` and the Xbox positioning API used by `renderer/web/host.html`. For personal development, the working FIX11 renderer inputs are in that package's `payload/web_assets/` directory. Do not publish them until their licensing and bundled assets have been reviewed.
 
-Optional authorized PCM16 WAVs in `private-assets/audio/` or `-AudioDir`: `xbox-normal.wav`, `xbox-rare.wav`, `xbox-mythic.wav`, `ps4.wav`, `ps5.wav`, `ps5-platinum.wav`. Missing/invalid audio uses synthesized chimes. No audio is downloaded automatically.
+The six PCM16 WAVs are included in `assets/audio/`: `xbox-normal.wav`, `xbox-rare.wav`, `xbox-mythic.wav`, `ps4.wav`, `ps5.wav`, `ps5-platinum.wav`. Missing or invalid audio stops the build. Pass `-AudioDir` to use authorized replacements. No audio is downloaded automatically.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Build.ps1
 ```
 
-The build compiles the helper, embeds it into the Rust DLL, runs Rust tests, then outputs `dist/Achievements.dll`. No WebView2 initialization inside LARP. The generated helper and audio are ignored by Git. The release DLL embeds the supplied assets; **do not redistribute it until you have verified redistribution rights for every embedded asset**.
+The build compiles the helper, embeds it into the Rust DLL, runs Rust tests, then outputs `dist/Achievements.dll`. No WebView2 initialization inside LARP. The generated helper and copied embedding resources in `src/isolated_assets/` are ignored by Git; the WAV inputs in `assets/audio/` are tracked. The release DLL embeds the supplied assets; **do not redistribute it until you have verified redistribution rights for every embedded asset**.
 
 Windows compilation and in-game testing are required for this consolidated build. Keep your known-good DLL outside the mods folder. Close the game before replacing the DLL.
