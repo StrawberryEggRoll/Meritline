@@ -27,7 +27,7 @@ use crate::theme::{Color, Fill, Theme};
 use crate::theme_store::Themes;
 
 use std::borrow::Cow;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::{c_char, c_void, CStr};
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -319,7 +319,8 @@ struct AppState {
     list_page: usize,
     controller_hint: bool,
     release_deadline: Option<Instant>,
-    prev_pad: u16,
+    prev_pads: HashMap<u32, u16>,
+    chord_guard: HashMap<u32, u16>,
     held_vks: [bool; 256],
     prev_keys: [bool; 18],
     prev_shortcut: bool,
@@ -384,7 +385,8 @@ impl AppState {
             list_page: 0,
             controller_hint: false,
             release_deadline: None,
-            prev_pad: 0,
+            prev_pads: HashMap::new(),
+            chord_guard: HashMap::new(),
             held_vks: [false; 256],
             prev_keys: [false; 18],
             prev_shortcut: false,
@@ -888,30 +890,43 @@ impl AppState {
     }
 
     fn on_gamepad(&mut self, slot: u32, connected: bool, pad: Pad) -> u32 {
+        if !connected {
+            self.prev_pads.remove(&slot);
+            self.chord_guard.remove(&slot);
+            return if self.list_open { u32::MAX } else { 0 };
+        }
+
         let vendor = SESSION
             .get()
             .filter(|s| s.has_v25())
             .map(|s| s.input_v25.pad_vendor(slot))
             .unwrap_or(PadVendor::Generic);
-        if connected {
-            let dev = match vendor {
-                PadVendor::PlayStation => 2,
-                _ => 1,
-            };
-            settings::set_device(dev);
-        }
+        let dev = match vendor {
+            PadVendor::PlayStation => 2,
+            _ => 1,
+        };
+        settings::set_device(dev);
 
         let cur = gameinput_to_xinput(pad.buttons);
-        let prev = self.prev_pad;
+        let prev = self.prev_pads.get(&slot).copied().unwrap_or(0);
         let pad_down = |mask: u16| mask != 0 && (cur & mask == mask) && (prev & mask != mask);
         if cur & !prev & settings::DIGITAL != 0 {
             self.controller_hint = true;
         }
 
+        let mut chord_busy = false;
+        if let Some(&mask) = self.chord_guard.get(&slot) {
+            if cur & mask == 0 {
+                self.chord_guard.remove(&slot);
+            } else {
+                chord_busy = true;
+            }
+        }
+
         let pad_binding = settings::effective_controller(self.prefs.controller, false);
         let controller_pressed = pad_down(pad_binding);
-        let settings_pad_pressed = pad_down(self.prefs.settings_pad);
-        let ach_pad_pressed = pad_down(self.prefs.achievements_pad);
+        let settings_pad_pressed = !chord_busy && pad_down(self.prefs.settings_pad);
+        let ach_pad_pressed = !chord_busy && pad_down(self.prefs.achievements_pad);
 
         let before_prefs = self.prefs;
         let mut apply: Option<(usize, usize, i32)> = None;
@@ -958,6 +973,14 @@ impl AppState {
             self.hub.leave();
             self.list_open = !self.list_open;
             self.settings_open = false;
+            if pad_binding.count_ones() > 1 {
+                self.chord_guard.insert(slot, pad_binding);
+                if !self.list_open {
+                    self.release_deadline = Some(Instant::now() + Duration::from_millis(500));
+                }
+            }
+        } else if chord_busy {
+            // Wait for all chord buttons to be released before processing tab/menu actions.
         } else if self.list_open
             && (!self.hub_open || !self.hub.editing)
             && (settings_pad_pressed || ach_pad_pressed)
@@ -1100,8 +1123,8 @@ impl AppState {
             }
         }
 
-        self.prev_pad = cur;
-        if self.list_open {
+        self.prev_pads.insert(slot, cur);
+        if self.list_open || chord_busy {
             u32::MAX
         } else {
             0
@@ -2092,4 +2115,72 @@ pub unsafe extern "C" fn pengvin_mod_v2(
         dir.display()
     ));
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pengvin_abi::{PAD_DOWN, PAD_LEFT_SHOULDER, PAD_RIGHT_SHOULDER};
+
+    fn test_app() -> AppState {
+        let (_tx, rx) = mpsc::channel();
+        let mut app = AppState::new(rx);
+        app.prefs = Preferences::default();
+        app
+    }
+
+    #[test]
+    fn multi_slot_gamepad_does_not_retrigger_held_buttons() {
+        let mut app = test_app();
+        app.list_open = true;
+
+        // Frame 1: slot 0 presses D-Pad Down -> page advances 0 -> 1; slot 1 is idle/disconnected.
+        let down_pad = Pad { buttons: PAD_DOWN, ..Pad::default() };
+        let idle_pad = Pad::default();
+        assert_eq!(app.on_gamepad(0, true, down_pad), u32::MAX);
+        assert_eq!(app.list_page, 1);
+        assert_eq!(app.on_gamepad(1, true, idle_pad), u32::MAX);
+        assert_eq!(app.on_gamepad(2, false, idle_pad), u32::MAX);
+        assert_eq!(app.list_page, 1);
+
+        // Frame 2-4: slot 0 continues holding D-Pad Down while slot 1 stays idle.
+        for _ in 0..3 {
+            app.on_gamepad(0, true, down_pad);
+            app.on_gamepad(1, true, idle_pad);
+            assert_eq!(app.list_page, 1);
+        }
+
+        // Disconnecting slot 0 resets its prev state without affecting list_open.
+        assert_eq!(app.on_gamepad(0, false, idle_pad), u32::MAX);
+        assert!(!app.prev_pads.contains_key(&0));
+    }
+
+    #[test]
+    fn lb_rb_chord_guards_against_staggered_release_tab_switch() {
+        let mut app = test_app();
+        assert!(!app.list_open);
+
+        // Press LB + RB on slot 0 to open the overlay.
+        let both = Pad {
+            buttons: PAD_LEFT_SHOULDER | PAD_RIGHT_SHOULDER,
+            ..Pad::default()
+        };
+        assert_eq!(app.on_gamepad(0, true, both), u32::MAX);
+        assert!(app.list_open);
+        assert!(!app.settings_open);
+
+        // Release LB one frame before RB, then re-tap RB while chord_guard is still active:
+        // should NOT switch tabs to Settings.
+        let rb_only = Pad { buttons: PAD_RIGHT_SHOULDER, ..Pad::default() };
+        app.on_gamepad(0, true, rb_only);
+        assert!(!app.settings_open);
+
+        // Release both bumpers -> chord_guard clears.
+        app.on_gamepad(0, true, Pad::default());
+        assert!(!app.chord_guard.contains_key(&0));
+
+        // Now a fresh RB press switches to Settings (tab 2 -> settings_open = true? Wait: Next from 0 is 1 (Hub)).
+        app.on_gamepad(0, true, rb_only);
+        assert!(app.hub_open);
+    }
 }
