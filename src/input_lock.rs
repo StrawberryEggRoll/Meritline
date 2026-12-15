@@ -214,7 +214,11 @@ pub unsafe fn install(){
     let main=GetModuleHandleW(std::ptr::null()) as usize;
     let Some(host)=images().into_iter().find(|i|i.base==main) else{log("input lock: main image unavailable; no changes");return;};
     log(&format!("input lock: host name={} image_size=0x{:x}",host.name,host.size));
-    if host.name!="larp.exe"{log("input lock: unsupported host name; no changes");return;}
+    if !host.name.ends_with(".exe"){
+        log("input lock: invalid host executable; no changes");
+        return;
+    }
+    log(&format!("input lock: ADAPTIVE PILOT01 host={}; verifying input paths",host.name));
     let Some(pe)=Pe::open(main,host.size) else{log("input lock: invalid PE64 layout; no changes");return;};
     let Some(slots)=pe.import_slots() else{log("input lock: invalid import table; no changes");return;};
     let spec:[(&str,&str,usize,&AtomicUsize);10]=[
