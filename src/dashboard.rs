@@ -464,8 +464,8 @@ fn paint_background(c:&mut Canvas,t:&Panel){
 }
 // Stroke and fill coverage rasterized directly from the two supplied HTML SVG symbols.
 // 96x96 per layer; native Canvas composites the original masks using the UI palette.
-const ICON_MASKS:&[u8;129024]=include_bytes!("dashboard-icons.bin");
-const TROPHY:usize=0;const CLOCK:usize=1;const PIN:usize=2;const CHECK:usize=3;const LOCK:usize=4;const SEARCH:usize=5;
+pub(crate) const ICON_MASKS:&[u8;129024]=include_bytes!("dashboard-icons.bin");
+pub(crate) const TROPHY:usize=0;const CLOCK:usize=1;const PIN:usize=2;const CHECK:usize=3;const LOCK:usize=4;const SEARCH:usize=5;
 // The sidebar and Hub share the exact same original trophy stroke mask.
 // Keep the fill layer out of the sidebar; the underlying background is untouched.
 #[cfg(windows)]

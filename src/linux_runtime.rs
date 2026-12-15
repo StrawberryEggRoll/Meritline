@@ -305,6 +305,7 @@ struct AppState {
     save_retry: Instant,
     icons_raw: Vec<Cow<'static, [u8]>>,
     icons_loaded: [bool; COUNT],
+    trophy_canvas: Option<u32>,
     prefs: Preferences,
     prefs_saved: bool,
     themes: Themes,
@@ -371,6 +372,7 @@ impl AppState {
             save_retry: Instant::now(),
             icons_raw,
             icons_loaded: [false; COUNT],
+            trophy_canvas: None,
             prefs,
             prefs_saved: true,
             themes,
@@ -1455,7 +1457,34 @@ fn draw_toast(state: &mut AppState, ov: &Overlay) {
     );
 }
 
+fn ensure_trophy_canvas(state: &mut AppState, ov: &Overlay) -> Option<u32> {
+    if let Some(id) = state.trophy_canvas {
+        return (id != 0).then_some(id);
+    }
+    let id = unsafe { (ov.canvas_create)(ov.ctx, 96, 96) };
+    if id == 0 {
+        state.trophy_canvas = Some(0);
+        return None;
+    }
+    let mask = &crate::draw::dashboard::ICON_MASKS
+        [crate::draw::dashboard::TROPHY * 2 * 96 * 96..(crate::draw::dashboard::TROPHY * 2 + 1) * 96 * 96];
+    let mut rgba = Vec::with_capacity(96 * 96 * 4);
+    for &a in mask {
+        rgba.extend_from_slice(&[255, 255, 255, a]);
+    }
+    let ok = unsafe { (ov.canvas_update)(ov.ctx, id, rgba.as_ptr(), rgba.len(), 96 * 4) };
+    if ok != 0 {
+        state.trophy_canvas = Some(id);
+        Some(id)
+    } else {
+        unsafe { (ov.canvas_destroy)(ov.ctx, id) };
+        state.trophy_canvas = Some(0);
+        None
+    }
+}
+
 fn draw_nav_strip(
+    state: &mut AppState,
     ov: &Overlay,
     ox: f32,
     s: f32,
@@ -1488,7 +1517,7 @@ fn draw_nav_strip(
         1,
     );
     let start = ox + (16.0 + lw + 5.0) * s;
-    let icons = ["🏆", "☰", "⚙"];
+    let trophy_id = ensure_trophy_canvas(state, ov);
     for i in 0..3 {
         let x = start + i as f32 * 47.0 * s;
         let active = i == active_tab;
@@ -1497,19 +1526,49 @@ fn draw_nav_strip(
         } else {
             (t.tab, t.tab_text)
         };
+        let col = rgba_f(fg, alpha);
         ov.draw_outline(x, 10.0 * s, 42.0 * s, 25.0 * s, rgba_f(t.tab_edge, alpha), 0.0, s.max(1.0));
         ov.draw_rect(x + s, 11.0 * s, 40.0 * s, 23.0 * s, rgba_f(bg, alpha), 0.0);
-        draw_text_fit(
-            ov,
-            icons[i],
-            x + s,
-            11.0 * s,
-            40.0 * s,
-            23.0 * s,
-            13.0 * s,
-            rgba_f(fg, alpha),
-            1,
-        );
+        match i {
+            0 => {
+                let sz = 21.0 * s;
+                let tx = x + 21.0 * s - sz * 0.5;
+                let ty = 22.5 * s - sz * 0.5;
+                if let Some(cid) = trophy_id {
+                    unsafe {
+                        (ov.canvas_draw)(ov.ctx, cid, tx, ty, sz, sz, col[0], col[1], col[2], col[3]);
+                    }
+                } else {
+                    ov.draw_circle(x + 21.0 * s, 22.5 * s, 6.0 * s, col, (1.5 * s).max(1.0));
+                }
+            }
+            1 => {
+                for dy in [0.0f32, 5.0, 10.0] {
+                    ov.draw_rect(x + 12.0 * s, (16.5 + dy) * s, 3.0 * s, 2.0 * s, col, s);
+                    ov.draw_rect(x + 18.0 * s, (16.5 + dy) * s, 12.0 * s, 2.0 * s, col, s);
+                }
+            }
+            _ => {
+                let (cx, cy) = (x + 21.0 * s, 22.5 * s);
+                let r_ring = 4.6 * s;
+                let r_in = 5.4 * s;
+                let r_out = 7.4 * s;
+                let stroke = (1.6 * s).max(1.2);
+                ov.draw_circle(cx, cy, r_ring, col, stroke);
+                for k in 0..8 {
+                    let ang = k as f32 * std::f32::consts::FRAC_PI_4;
+                    let (sin, cos) = ang.sin_cos();
+                    ov.draw_line(
+                        cx + cos * r_in,
+                        cy + sin * r_in,
+                        cx + cos * r_out,
+                        cy + sin * r_out,
+                        col,
+                        stroke,
+                    );
+                }
+            }
+        }
     }
     let rx = start + 141.0 * s;
     ov.draw_rect(rx, 12.0 * s, rw * s, 21.0 * s, rgba_f(t.keycap, alpha), 3.0 * s);
@@ -1540,7 +1599,9 @@ fn draw_sidebar_list(state: &mut AppState, ov: &Overlay) {
     let edge_x = if state.prefs.right_side { ox } else { ox + (PANEL_W - 1.0) * s };
     ov.draw_rect(edge_x, 0.0, s.max(1.0), ch, rgba_f(t.edge, alpha), 0.0);
 
-    draw_nav_strip(ov, ox, s, state.controller_hint, &state.prefs, 0, &theme, alpha);
+    let controller_hint = state.controller_hint;
+    let prefs = state.prefs;
+    draw_nav_strip(state, ov, ox, s, controller_hint, &prefs, 0, &theme, alpha);
 
     let ps = state.prefs.effective_interface() == 3;
     let (n, score) = state.progress.unlocked();
@@ -1640,7 +1701,7 @@ fn draw_sidebar_list(state: &mut AppState, ov: &Overlay) {
     );
 }
 
-fn draw_sidebar_settings(state: &AppState, ov: &Overlay) {
+fn draw_sidebar_settings(state: &mut AppState, ov: &Overlay) {
     let (cw, ch) = (ov.width, ov.height);
     let (base, _) = drawer_geometry(cw, ch);
     let s = base * state.prefs.scale_pct() as f32 / 100.0;
@@ -1653,7 +1714,9 @@ fn draw_sidebar_settings(state: &AppState, ov: &Overlay) {
     fill_rect(ov, ox, 0.0, pw, ch, 0.0, &t.background, alpha);
     let edge_x = if state.prefs.right_side { ox } else { ox + (PANEL_W - 1.0) * s };
     ov.draw_rect(edge_x, 0.0, s.max(1.0), ch, rgba_f(t.edge, alpha), 0.0);
-    draw_nav_strip(ov, ox, s, state.controller_hint, &state.prefs, 2, &theme, alpha);
+    let controller_hint = state.controller_hint;
+    let prefs = state.prefs;
+    draw_nav_strip(state, ov, ox, s, controller_hint, &prefs, 2, &theme, alpha);
 
     let page = state.settings_page;
     draw_text_fit(ov, settings::title(page), ox + 16.0 * s, 62.0 * s, 312.0 * s, 31.0 * s, 22.0 * s, rgba_f(t.title, alpha), 0);
@@ -1783,7 +1846,9 @@ fn draw_hub(state: &mut AppState, ov: &Overlay) {
 
     let ns = nav_scale_for(g, nav_s);
     let nx = nav_offset(g, ns);
-    draw_nav_strip(ov, nx * ns, ns, state.controller_hint, &state.prefs, 1, &theme, alpha);
+    let controller_hint = state.controller_hint;
+    let prefs = state.prefs;
+    draw_nav_strip(state, ov, nx * ns, ns, controller_hint, &prefs, 1, &theme, alpha);
 
     let ps = state.prefs.effective_interface() == 3;
     let dy = if ps { 62.0 } else { 0.0 };
@@ -2021,7 +2086,7 @@ extern "C" fn on_overlay_cb(ov: &Overlay) {
             if g.hub_open {
                 draw_hub(&mut g, ov);
             } else if g.settings_open {
-                draw_sidebar_settings(&g, ov);
+                draw_sidebar_settings(&mut g, ov);
             } else {
                 draw_sidebar_list(&mut g, ov);
             }
