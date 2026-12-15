@@ -15,6 +15,11 @@ Meritline brings real-time achievement tracking, a dedicated Achievement Hub, na
 No external launcher. No ScriptHook VI dependency. No separate overlay installation. Just play.
 
 <img width="1795" height="977" alt="Meritline achievement overlay" src="https://github.com/user-attachments/assets/0ca5d315-21ca-4d1d-8d34-9c23209ff131" />
+<p align="center"><p align="center">
+  <a href="https://youtu.be/pers58C8nOQ">
+    <img src=".github\showcase.png" width="1795" alt="Watch Meritline Showcase">
+  </a>
+</p>
 
 ---
 
