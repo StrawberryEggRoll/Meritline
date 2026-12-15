@@ -144,7 +144,7 @@ unsafe extern "system" fn proc_lookup(m:HANDLE,n:*const u8)->*mut c_void {
 
 // All reads are bounded by SizeOfImage and performed through ReadProcessMemory.
 // Parse PE32+ headers, import names and section layout rather than hardcoded RVAs.
-struct Pe {base:usize,size:usize,imports:usize,import_size:usize,data:Option<(usize,usize)>}
+pub(super) struct Pe {base:usize,size:usize,imports:usize,import_size:usize,data:Option<(usize,usize)>}
 impl Pe {
     fn bytes<const N:usize>(&self,rva:usize)->Option<[u8;N]>{
         if rva.checked_add(N)? > self.size{return None;}
@@ -165,7 +165,7 @@ impl Pe {
         for i in 0..256 {let c=self.bytes::<1>(r.checked_add(i)?)?[0];if c==0{return String::from_utf8(b).ok();} if !c.is_ascii(){return None;} b.push(c);}
         None
     }
-    fn open(base:usize,size:usize)->Option<Self>{
+    pub(super) fn open(base:usize,size:usize)->Option<Self>{
         let mut p=Self{base,size,imports:0,import_size:0,data:None};
         if p.u16(0)?!=0x5a4d{return None;}
         let pe=p.u32(0x3c)? as usize;
@@ -187,13 +187,16 @@ impl Pe {
         Some(p)
     }
     fn import_slots(&self)->Option<Vec<(String,String,usize)>>{
+        self.import_slots_for(|dll|matches!(dll,"user32.dll"|"kernel32.dll"|"xinput1_4.dll"|"sdl3.dll"))
+    }
+    pub(super) fn import_slots_for(&self,accept:impl Fn(&str)->bool)->Option<Vec<(String,String,usize)>>{
         let mut out=Vec::new();
         for i in 0..(self.import_size/20).min(512){
             let r=self.imports+i*20;let lookup=self.u32(r)? as usize;let name=self.u32(r+12)? as usize;let iat=self.u32(r+16)? as usize;
             if lookup==0&&name==0&&iat==0{return Some(out);}
             if lookup==0||iat==0||name==0{continue;}
             let dll=self.name(name)?.to_ascii_lowercase();
-            if !matches!(dll.as_str(),"user32.dll"|"kernel32.dll"|"xinput1_4.dll"|"sdl3.dll"){continue;}
+            if !accept(&dll){continue;}
             let mut ended=false;
             for j in 0..8192 {
                 let offset=j*8;let item=self.u64(lookup.checked_add(offset)?)?;

@@ -56,13 +56,9 @@ impl Progress {
         result
     }
 }
-pub fn dir() -> PathBuf {
-    std::env::var_os("VICTORY_ACH_DIR").map(PathBuf::from).unwrap_or_else(|| {
-        let mut folder = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(||PathBuf::from("."));
-        folder.extend(["victory","Achievements"]);
-        folder
-    })
-}
+#[path="storage.rs"]
+mod storage;
+pub fn dir() -> PathBuf { storage::dir() }
 pub fn file() -> PathBuf { let mut path=dir();path.push("progress.txt");path }
 
 // Small bounded structural decoder. It recognizes the event schema, rather than
