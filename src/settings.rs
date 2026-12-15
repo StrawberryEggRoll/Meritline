@@ -129,7 +129,7 @@ pub struct Preferences { pub controller: u16, pub shortcut: usize, pub settings_
     pub duration: usize, pub interface_style:usize, pub notification_style:usize, pub preview_kind:usize, pub prompt_mode:usize }
 impl Default for Preferences {
     fn default() -> Self {
-        let controller = if cfg!(windows) { GUIDE } else { 0x0030 };
+        let controller = if cfg!(windows) { GUIDE } else { 0x0300 };
         Self { controller, shortcut:DEFAULT_SHORTCUT, settings_pad:DEFAULT_SETTINGS_PAD, settings_key:DEFAULT_SETTINGS_KEY, achievements_pad:DEFAULT_ACHIEVEMENTS_PAD, achievements_key:DEFAULT_ACHIEVEMENTS_KEY, ps_prompts:false, pause:false, notifications:true, sound:true, volume:4, scale:5, opacity:4, right_side:false, corner:0, duration:DEFAULT_DURATION, interface_style:0, notification_style:0, preview_kind:0, prompt_mode:0 }
     }
 }
@@ -159,9 +159,10 @@ impl Preferences {
         let keys=[self.shortcut,self.settings_key,self.achievements_key];
         if !valid_shortcut(keys[0])||!valid_settings_key(keys[1])||!valid_settings_key(keys[2])||keys[0]==keys[1]||keys[0]==keys[2]||keys[1]==keys[2]{return false;}
         let r=self.settings_pad;let l=self.achievements_pad;
+        let ctrl_conflict = |c: u16, nav: u16| if c.count_ones() > 1 { c == nav } else { pad_conflict(c, nav) };
         valid_controller(self.controller)&&valid_settings_pad(r)&&valid_settings_pad(l)
-        &&!pad_conflict(r,l)&&!pad_conflict(self.controller,r)&&!pad_conflict(self.controller,l)
-        &&!pad_conflict(effective_controller(self.controller,false),r)&&!pad_conflict(effective_controller(self.controller,false),l)
+        &&!pad_conflict(r,l)&&!ctrl_conflict(self.controller,r)&&!ctrl_conflict(self.controller,l)
+        &&!ctrl_conflict(effective_controller(self.controller,false),r)&&!ctrl_conflict(effective_controller(self.controller,false),l)
     }
     // Preserve open/close binds and other preferences. Default old Y/F6 becomes RB/E;
     // custom old toggle is retained as the new Settings destination when possible.

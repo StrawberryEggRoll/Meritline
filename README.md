@@ -192,7 +192,7 @@ Meritline also builds as a native Linux `x86_64` `.so` plugin (`pengvin_mod_v2` 
 3. Launch the game normally.
    - Settings and theme selection are stored in `<mod>.ini` next to the `.so` (e.g. `meritline.ini`).
    - Progress (`progress.txt`), pinned achievements, custom themes (`themes/`), custom icons (`icons/`), and logs (`achievements.log`) are stored in PengVIn's `data_dir` for the plugin.
-   - The default Linux controller toggle is **View + Menu** (since Guide/PS is not exposed in `VK_GAMEPAD_*`), and the default keyboard toggle is **Ctrl + Shift + F8**.
+   - The default Linux controller toggle is **LB + RB** (or **L1 + R1** on PlayStation controllers, avoiding the `View + Menu` pause shortcut; `BTN_MODE` / Guide is not exposed in PengVIn's `Pad::buttons` ABI), and the default keyboard toggle is **Ctrl + Shift + F8**.
 
 ## Building from Source
 
