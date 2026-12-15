@@ -391,7 +391,7 @@ mod placement_tests {
 }
 
 fn ui(rx: Receiver<(u32, u32)>) {
-    log("MERITLINE 1.3.0 FIX13 ISOLATED HOST: startup (no in-process WebView2)");
+    log("MERITLINE 1.4.0: startup (no in-process WebView2)");
     log("toast preview hotkey: Ctrl+Shift+Alt+T (visual/audio only; panel may be open)");
     let class = wide("VictoryAchievements");
     let wc = WNDCLASSW { style: 0, wndproc, cls_extra: 0, wnd_extra: 0, instance: unsafe { GetModuleHandleW(std::ptr::null()) },
@@ -433,6 +433,12 @@ fn ui(rx: Receiver<(u32, u32)>) {
     let mut console_audio: Vec<u16> = Vec::new(); // kept alive until playback is stopped
     let mut toast: Option<(Canvas, Instant, f32, f32)> = None; // canvas, start, scale, seconds held
     let mut list_open = false;
+    let mut hub_open = false;
+    let mut last_panel: Option<draw::dashboard::PanelFrame> = None;
+    let mut hub_motion: Option<draw::dashboard::Motion> = None;
+    let mut hub = draw::dashboard::Hub::open(state::dir().join("pinned-achievements.txt"));
+    // HUB15: load previous sessions and the persistent counter.
+    if let Err(e)=hub.init_playtime(&state::dir()){log(&format!("playtime: unavailable ({e})"));}
     let mut was_open = false;
     let mut release_deadline: Option<Instant> = None;
     let mut prefs = crate::settings::Preferences::load();
@@ -598,11 +604,21 @@ fn ui(rx: Receiver<(u32, u32)>) {
         let mut apply:Option<(usize,usize,i32)>=None;
         let before_prefs=prefs;
         let mouse = MOUSE_CLICK.swap(0,Ordering::Relaxed);
-        let clicked = if focused && list_open && mouse != 0 {
+        let hub_clicked=if focused&&list_open&&hub_open&&mouse!=0 {
+            rect.map(|r|{let g=draw::dashboard::Geometry::new((r.right-r.left) as f32,(r.bottom-r.top) as f32);let n=mouse-1;g.point((n&0xffff) as f32,((n>>16)&0xffff) as f32)})
+        }else{None};
+        let clicked = if focused && list_open && !hub_open && mouse != 0 {
             rect.map(|r| {let (base,_)=draw::drawer_geometry((r.right-r.left) as f32,(r.bottom-r.top) as f32);let s=base*prefs.scale_pct() as f32/100.0;let n=mouse-1;((n&0xffff) as f32/s,((n>>16)&0xffff) as f32/s)})
         } else {None};
         // Show the action glyph corresponding to the most recent real UI input.
+        if let Some(e)=hub.update_playtime(focused&&!list_open){log(&format!("playtime: {e}"));}
         let clicked_hint=controller_hint;
+        let nav_click=if hub_open&&focused&&list_open&&mouse!=0 {
+            rect.and_then(|r|{let cw=(r.right-r.left) as f32;let ch=(r.bottom-r.top) as f32;
+                let g=draw::dashboard::Geometry::new(cw,ch);let (base,_)=draw::drawer_geometry(cw,ch);
+                let s=base*prefs.scale_pct() as f32/100.0;let n=mouse-1;
+                draw::dashboard::nav_hit(g,s,&prefs,clicked_hint,(n&0xffff) as f32,((n>>16)&0xffff) as f32)})
+        }else{clicked.and_then(|(x,y)|draw::nav_target(&prefs,clicked_hint,x,y))};
         let pad_edge=(0..b.len()).any(|i|b[i]&!prev_pad[i]&cfg::DIGITAL!=0);
         let next_hint=if focused && pad_edge {true} else if focused&&(keyboard_pressed||settings_pressed||achievements_pressed||mouse!=0||(0..keys.len()).any(|i|pressed(i))){false}else{controller_hint};
         if next_hint!=controller_hint {controller_hint=next_hint;list_dirty=true;}
@@ -638,15 +654,61 @@ fn ui(rx: Receiver<(u32, u32)>) {
                 }
             }
         } else if pressed(15) { // reserved recovery chord; opens Settings even if Guide is disabled.
+            hub_open=false;hub.leave();
             list_open=true; settings_open=true; settings_page=0; settings_row=0; list_dirty=true;
             log("settings recovery shortcut");
         } else if (controller_pressed || keyboard_pressed) && release_deadline.is_none() {
+            hub_open=false;hub.leave();
             list_open = !list_open; settings_open=false; list_dirty=true;
             let source=if controller_pressed {"controller shortcut"} else {"keyboard"};
             log(&format!("menu toggle: open={list_open} source={source}"));
-        } else if list_open && (settings_pressed||settings_pad_pressed||achievements_pressed||achievements_pad_pressed||clicked.is_some_and(|(x,y)|draw::nav_target(&prefs,clicked_hint,x,y).is_some())) {
-            let target=if settings_pressed||settings_pad_pressed{true}else if achievements_pressed||achievements_pad_pressed{false}else{clicked.and_then(|(x,y)|draw::nav_target(&prefs,clicked_hint,x,y)).unwrap_or(settings_open)};
-            if target!=settings_open || (target && settings_page!=cfg::ROOT) {settings_open=target;settings_page=cfg::ROOT;settings_row=0;list_dirty=true;}
+        } else if list_open && hub_motion.is_some() {
+            // A moving surface has no stable hit targets. Global close/recovery above remain available.
+        } else if list_open && ((!hub_open || !hub.editing) && (nav_click.is_some() || settings_pressed||settings_pad_pressed||achievements_pressed||achievements_pad_pressed)) {
+            use draw::NavTarget;
+            let current=if hub_open{1}else if settings_open{2}else{0};
+            let target=if let Some(target)=nav_click{target}else if settings_pressed||settings_pad_pressed{NavTarget::Next}else if achievements_pressed||achievements_pad_pressed{NavTarget::Previous}else{NavTarget::Tab(current)};
+            let next=target.resolve(current);
+            if next!=current || (next==2&&settings_page!=cfg::ROOT){
+                hub.leave();hub_open=next==1;settings_open=next==2;settings_page=cfg::ROOT;settings_row=0;list_dirty=true;
+                log(&format!("achievement navigation: {current} -> {next}"));
+            }
+        } else if list_open && hub_open {
+            use draw::dashboard::{Action as HA,Outcome as HO};
+            let ps=prefs.effective_interface()==3;
+            hub.keyboard_style(&prefs);
+            // HUB12: analog triggers are separate from digital XInput button masks.
+            let hub_triggers=if hub.editing&&focused {
+                pad.get.and_then(|get|{
+                    let mut sampled=false;let mut held=[false;2];
+                    for i in 0..4u32{let mut state=XINPUT_STATE::default();if unsafe{get(i,&mut state)}==0{sampled=true;held[0]|=state.lt>=40;held[1]|=state.rt>=40;}}
+                    if sampled{Some(held)}else{None}
+                })
+            }else{None};
+            if hub.trigger_sample(hub_triggers){list_dirty=true;}
+            let can_type=input_lock::installed();
+            let search_edge=hub.search_edge(focused&&key(0x72));
+            let back=pad_down(0x2000)||(pressed(16)&&can_type)||(!hub.editing&&pressed(17));
+            let result=if back {hub.action(HA::Back,&progress,ps,can_type)}
+                else if let Some((x,y))=hub_clicked{hub.click(x,y,&progress,ps,can_type)}
+                else if hub.editing&&pad_down(0x100){hub.action(HA::CursorLeft,&progress,ps,can_type)}
+                else if hub.editing&&pad_down(0x200){hub.action(HA::CursorRight,&progress,ps,can_type)}
+                else if hub.editing&&pad_down(0x40){hub.action(HA::Caps,&progress,ps,can_type)}
+                else if hub.editing&&pad_down(0x10){hub.action(HA::Search,&progress,ps,can_type)}
+                else if search_edge{hub.action(HA::Search,&progress,ps,can_type)}
+                else if pressed(13)||pad_down(0x1000){hub.action(HA::Pin,&progress,ps,can_type)}
+                else if pressed(14)||pad_down(0x4000){hub.action(HA::Filter,&progress,ps,can_type)}
+                else if pressed(8)||pad_down(0x8000){hub.action(HA::Sort,&progress,ps,can_type)}
+                else if pressed(1){hub.action(HA::Prev,&progress,ps,can_type)}
+                else if pressed(2){hub.action(HA::Next,&progress,ps,can_type)}
+                else if pressed(11)||pad_down(0x4){hub.action(HA::Left,&progress,ps,can_type)}
+                else if pressed(12)||pad_down(0x8){hub.action(HA::Right,&progress,ps,can_type)}
+                else if pressed(9)||pad_down(0x1){hub.action(HA::Up,&progress,ps,can_type)}
+                else if pressed(10)||pad_down(0x2){hub.action(HA::Down,&progress,ps,can_type)}
+                else{HO::None};
+            if result==HO::Back{hub_open=false;hub.leave();log("achievement hub: return to sidebar");}
+            if result!=HO::None{list_dirty=true;}
+            if hub_open&&focused&&hub.type_keys(key,ctrl,alt,win,can_type){list_dirty=true;}
         } else if list_open {
             if settings_open {
                 use crate::settings as cfg;
@@ -689,6 +751,8 @@ fn ui(rx: Receiver<(u32, u32)>) {
                     } else {apply=Some((settings_page,settings_row,if left{-1}else{1}));}
                     list_dirty=true;
                 }
+            } else if pressed(13)||pad_down(0x1000) {
+                hub_open=true;hub.leave();list_dirty=true;log("achievement hub: open native pilot");
             } else if pad_down(0x2000)||(pressed(16)&&input_lock::installed()) {list_open=false;list_dirty=true;}
             else if (pressed(1)||pressed(9)||pressed(11)||pad_down(0x4)||pad_down(0x1))&&list_page>0 {list_page-=1;list_dirty=true;}
             else if (pressed(2)||pressed(10)||pressed(12)||pad_down(0x8)||pad_down(0x2))&&list_page+1<draw::pages() {list_page+=1;list_dirty=true;}
@@ -748,28 +812,44 @@ fn ui(rx: Receiver<(u32, u32)>) {
         // list
         match (list_open && focused, rect) {
             (true, Some(r)) if list_dirty => {
+                let was_hub=hub_open;
                 let (cw,ch) = ((r.right-r.left) as f32,(r.bottom-r.top) as f32);
                 let (base, height) = draw::drawer_geometry(cw,ch);
                 let s = base*prefs.scale_pct() as f32/100.0;
                 log(&format!("menu render begin: page={list_page} scale={s}"));
                 let rows=draw::ThemeRow{name:&themes.theme().name,file:themes.name(),folder_error:theme_folder_error};
-                let canvas=if settings_open {draw::preferences(&prefs,settings_page,settings_row,s,height,prefs_saved,capture.map(|(_,_,pending)|pending),pad_capture.map(|(_,c)|c.pending),capture_error,capture_settings,controller_hint,input_lock::installed(),themes.theme(),&rows)} else {draw::list_with_hint(&progress,&icons,list_page,s,height,controller_hint,&prefs,themes.theme())};
+                let canvas=if hub_open {
+                    let g=draw::dashboard::Geometry::new(cw,ch);
+                    draw::dashboard::render(&hub,&progress,&icons,prefs.effective_interface()==3,g,input_lock::installed(),&prefs,controller_hint,themes.theme(),s)
+                }else if settings_open {draw::preferences(&prefs,settings_page,settings_row,s,height,prefs_saved,capture.map(|(_,_,pending)|pending),pad_capture.map(|(_,c)|c.pending),capture_error,capture_settings,controller_hint,input_lock::installed(),themes.theme(),&rows)} else {draw::list_with_hint(&progress,&icons,list_page,s,height,controller_hint,&prefs,themes.theme())};
                 if let Some(c) = canvas {
                     log("menu render OK; presenting");
-                    let x = if prefs.right_side { (r.right-c.w).max(r.left) } else { r.left };
-                    let y = r.top;
-                    let ok = layer(list_win, &c, x, y, (255*prefs.opacity_pct()/100) as u8);
-                    log(&format!("menu present result={ok}"));
-                    if !ok { list_open = false; unsafe { ShowWindow(list_win,0) }; }
+                    let x = if hub_open{r.left+((r.right-r.left-c.w)/2).max(0)}else if prefs.right_side { (r.right-c.w).max(r.left) } else { r.left };
+                    let y = if hub_open{r.top+((r.bottom-r.top-c.h)/2).max(0)}else{r.top};
+                    let alpha=(255*prefs.opacity_pct()/100) as u8;
+                    let target=draw::dashboard::PanelFrame{canvas:c,x,y,alpha,hub:hub_open};
+                    // Redraws caused by live data or geometry changes supersede an in-flight animation.
+                    hub_motion=None;
+                    let prior=last_panel.take();
+                    if let Some(from)=prior.filter(|f|draw::dashboard::Motion::compatible(f,&target,prefs.right_side)) {
+                        hub_motion=Some(draw::dashboard::Motion::new(from,target,prefs.right_side));
+                        log("achievement hub: width transition start");
+                    }else{
+                        let ok=layer(list_win,&target.canvas,target.x,target.y,target.alpha);
+                        log(&format!("menu present result={ok}"));
+                        if ok{last_panel=Some(target);}else{list_open=false;unsafe{ShowWindow(list_win,0);}}
+                    }
                 } else {
-                    log("menu render unavailable; closed safely");
+                    hub_motion=None;last_panel=None;
+                    if hub_open {log("achievement hub: render unavailable; returning to sidebar");hub_open=false;hub.leave();}
+                    else {log("menu render unavailable; closed safely");list_open=false;}
                     unsafe { ShowWindow(list_win,0) };
-                    list_open = false;
                 }
-                list_dirty = false;
+                list_dirty = list_open && !hub_open && was_hub;
             }
             (true, Some(_)) => {}
             _ => {
+                hub_motion=None;last_panel=None;
                 if list_open && (!focused || rect.is_none()) {
                     list_open = false;
                 }
@@ -778,6 +858,23 @@ fn ui(rx: Receiver<(u32, u32)>) {
             }
         }
 
+        // Animate cached, already rendered native DIBs, not the game or the HTML renderer.
+        if let Some(mut motion)=hub_motion.take(){
+            if list_open&&focused&&rect.is_some(){
+                if motion.finished(){
+                    let target=motion.to;
+                    if layer(list_win,&target.canvas,target.x,target.y,target.alpha){last_panel=Some(target);log("achievement hub: width transition complete");}
+                    else{list_open=false;unsafe{ShowWindow(list_win,0);}}
+                }else if motion.due(){
+                    let ok=if let Some(frame)=motion.frame(){layer(list_win,&frame.canvas,frame.x,frame.y,frame.alpha)}else{false};
+                    if ok{hub_motion=Some(motion);}else{
+                        let target=motion.to;
+                        if layer(list_win,&target.canvas,target.x,target.y,target.alpha){last_panel=Some(target);log("achievement hub: transition fallback to final frame");}
+                        else{list_open=false;unsafe{ShowWindow(list_win,0);}}
+                    }
+                }else{hub_motion=Some(motion);}
+            }
+        }
         // Successful presentation activates the input gate only.
         // Never synthesize Escape or modify the game pause state.
         if list_open && !was_open && game_focused(game) && rect.is_some() {
@@ -787,6 +884,8 @@ fn ui(rx: Receiver<(u32, u32)>) {
             if !game_focused(game){list_open=false;}
         }
         if !list_open && was_open {
+            hub_motion=None;last_panel=None;
+            hub_open=false;hub.leave();
             capture=None;pad_capture=None;capture_error=false;settings_open=false;theme_folder_error=false;
             // Keep the gate active until the closing buttons are released.
             log("live overlay: close; waiting for input release");
@@ -807,6 +906,7 @@ fn ui(rx: Receiver<(u32, u32)>) {
                 prev_pad=pad.buttons();let current_mods=(if key(0x11){cfg::CTRL}else{0})|(if key(0x10){cfg::SHIFT}else{0})|(if key(0x12){cfg::ALT}else{0});prev_shortcut=cfg::shortcut_held(prefs.shortcut,current_mods,key(0x5b)||key(0x5c),key);
             } else {input_lock::set(game);}
         } else {input_lock::set(std::ptr::null_mut());}
+        if !list_open&&hub_open{hub_open=false;hub.leave();}
         input_lock::poll_sdl();
         // Out-of-process renderer: asynchronous events only, no COM/WebView2 in LARP.
         let mut web_event=None;
@@ -814,9 +914,9 @@ fn ui(rx: Receiver<(u32, u32)>) {
             if !focused||rect.is_none(){web_event=Some(isolated_toast::Event::Cancelled);}
             else if let Some(r)=rect{
                 let cw=(r.right-r.left) as f32;let ch=(r.bottom-r.top) as f32;
-                let panel_w=if list_open{(draw::PANEL_W*draw::drawer_geometry(cw,ch).0*prefs.scale_pct() as f32/100.0).round() as i32}else{0};
+                let panel_w=if list_open&&!hub_open{(draw::PANEL_W*draw::drawer_geometry(cw,ch).0*prefs.scale_pct() as f32/100.0).round() as i32}else{0};
                 let area=toast_area(r,panel_w,prefs.right_side,c.width);
-                web_event=c.tick(area,prefs.corner_for(c.style),cw,ch);
+                web_event=c.tick(area,prefs.corner_for(c.style),r);
             }
         }
         match web_event {
@@ -861,10 +961,10 @@ fn ui(rx: Receiver<(u32, u32)>) {
             } else if let (true,Some(r),Some(service))=(focused,rect,web_service.as_ref()) {
                 if service.ready() {
                     let cw=(r.right-r.left) as f32;let ch=(r.bottom-r.top) as f32;
-                    let panel_w=if list_open{(draw::PANEL_W*draw::drawer_geometry(cw,ch).0*prefs.scale_pct() as f32/100.0).round() as i32}else{0};
+                    let panel_w=if list_open&&!hub_open{(draw::PANEL_W*draw::drawer_geometry(cw,ch).0*prefs.scale_pct() as f32/100.0).round() as i32}else{0};
                     let area=toast_area(r,panel_w,prefs.right_side,0);
                     let style=if variant.starts_with("xbox-"){2}else if variant.starts_with("ps4-"){3}else{4};
-                    if let Some(w)=isolated_toast::Clip::launch(service,&variant,id,preview,prefs.notification_seconds(),area,prefs.corner_for(style),cw,ch){
+                    if let Some(w)=isolated_toast::Clip::launch(service,&variant,id,preview,prefs.notification_seconds(),area,prefs.corner_for(style),r){
                         unsafe{PlaySoundW(std::ptr::null(),std::ptr::null_mut(),0);}
                         console_audio=if prefs.sound&&prefs.volume>0{console_audio::audio(&variant,prefs.volume).unwrap_or_else(||{log(&format!("FIX13 reference audio unavailable for {variant}; synthesized AUDIO only"));draw::console_clip::audio_for_variant(&variant,prefs.volume).unwrap_or_default()})}else{Vec::new()};
                         log(&format!("FIX13 isolated HTML queued: {variant} id={} preview={preview}",id+1));
@@ -882,7 +982,7 @@ fn ui(rx: Receiver<(u32, u32)>) {
                 Some(r) if focused && c.w <= r.right-r.left && c.h <= r.bottom-r.top && t < TOAST_IN + hold + TOAST_OUT => {
                     let margin = (24.0*s).round() as i32;
                     let (cw, ch) = ((r.right-r.left) as f32, (r.bottom-r.top) as f32);
-                    let panel_w = if list_open { (draw::PANEL_W*draw::drawer_geometry(cw,ch).0*prefs.scale_pct() as f32/100.0).round() as i32 } else { 0 };
+                    let panel_w = if list_open && !hub_open { (draw::PANEL_W*draw::drawer_geometry(cw,ch).0*prefs.scale_pct() as f32/100.0).round() as i32 } else { 0 };
                     let area = toast_area(r, panel_w, prefs.right_side, c.w);
                     if area.right-area.left<c.w {unsafe{ShowWindow(toast_win,0);}toast_last_frame=None;std::thread::sleep(Duration::from_millis(16));continue;}
                     let (x, y) = toast_origin(area, c.w, c.h, margin, prefs.corner_for(1));

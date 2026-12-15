@@ -8,6 +8,8 @@ use crate::state::Progress;
 use crate::theme::{Color, Fill, Font, Panel, Theme};
 use crate::win::*;
 use std::ffi::c_void;
+#[path="dashboard.rs"]
+pub mod dashboard;
 
 /// Sans-serif faces to use when none of a font's faces is installed. Wine and Proton have no
 /// Segoe UI; Linux systems usually have one of the others, and Proton has Arial. Wine names its
@@ -217,6 +219,11 @@ impl Canvas {
         self.rrect(cx - 0.36 * r, cy - 0.5 * r, 0.72 * r, 0.2 * r, 0.0, fg);
         self.rrect(cx - 0.07 * r, cy + 0.05 * r, 0.14 * r, 0.3 * r, 0.0, fg);
         self.rrect(cx - 0.3 * r, cy + 0.32 * r, 0.6 * r, 0.14 * r, 0.04 * r, fg);
+    }
+
+    /// HUB18: shared outline trophy for sidebar and navigation; no solid cup fill.
+    pub fn trophy_outline(&mut self, cx:f32, cy:f32, r:f32, fg:Color) {
+        dashboard::sidebar_trophy(self,cx,cy,r,fg);
     }
 
     /// A check mark drawn as two thick strokes.
@@ -566,13 +573,13 @@ pub fn list_with_hint(p: &Progress, icons: &[Option<Icon>], page: usize, s: f32,
     if ps {
         let mut total=[1usize,0,0,0];let mut earned=[usize::from(n==LIST.len()),0,0,0];
         for (i,a) in LIST.iter().enumerate(){let g=trophy_grade(a.1);total[g]+=1;if p.items[i].unlocked_at!=0{earned[g]+=1;}}
-        for g in 0..4{let x=16.0+g as f32*78.0;c.trophy((x+10.0)*s,117.0*s,17.0*s,trophy_color(g));c.text(&format!("{}/{}",earned[g],total[g]),(x+23.0)*s,105.0*s,55.0*s,24.0*s,13.0*s,&f.strong,t.text,LINE);}
+        for g in 0..4{let x=16.0+g as f32*78.0;c.trophy_outline((x+10.0)*s,117.0*s,17.0*s,trophy_color(g));c.text(&format!("{}/{}",earned[g],total[g]),(x+23.0)*s,105.0*s,55.0*s,24.0*s,13.0*s,&f.strong,t.text,LINE);}
     }else{
     c.ring(29.0*s, 117.0*s, 13.0*s, 2.0*s, t.accent);
     c.text("G", 17.0*s, 105.0*s, 24.0*s, 24.0*s, 13.0*s, &f.strong, t.text, LINE | DT_CENTER);
     c.text(&format!("{score} / {}", crate::data::total_score()), 49.0*s, 105.0*s, 112.0*s, 24.0*s, 15.0*s, &f.strong, t.text, LINE);
     c.ring(186.0*s, 117.0*s, 13.0*s, 2.0*s, t.accent);
-    c.trophy(186.0*s, 117.0*s, 14.0*s, t.text);
+    c.trophy_outline(186.0*s, 117.0*s, 14.0*s, t.text);
     c.text(&format!("{n} / {}", LIST.len()), 206.0*s, 105.0*s, 122.0*s, 24.0*s, 15.0*s, &f.strong, t.text, LINE);
     }
     c.rrect(16.0*s, 140.0*s, 312.0*s, 3.0*s, 1.5*s, t.track);
@@ -582,9 +589,9 @@ pub fn list_with_hint(p: &Progress, icons: &[Option<Icon>], page: usize, s: f32,
         let i = page * PER_PAGE + slot;
         if i >= LIST.len() {
             if ps && i==LIST.len(){let y=ROW_TOP+slot as f32*ROW_H;let done=n==LIST.len();let col=trophy_color(0);
-                c.trophy(33.0*s,(y+25.0)*s,32.0*s,col);
+                c.trophy_outline(33.0*s,(y+25.0)*s,32.0*s,col);
                 c.text(crate::settings::new_text("Platinum","Platina"),62.0*s,(y+4.0)*s,210.0*s,21.0*s,14.0*s,&f.strong,t.text,LINE);
-                c.trophy(315.0*s,(y+14.0)*s,19.0*s,col);
+                c.trophy_outline(315.0*s,(y+14.0)*s,19.0*s,col);
                 c.text(crate::settings::new_text("Unlock all original achievements","Desbloqueie todas as conquistas originais"),62.0*s,(y+26.0)*s,266.0*s,27.0*s,12.0*s,&f.body,t.muted,WRAP);
                 c.rrect(62.0*s,(y+59.0)*s,266.0*s,2.0*s,s,t.track);
                 if done{c.rrect(62.0*s,(y+59.0)*s,266.0*s,2.0*s,s,t.accent);}
@@ -596,7 +603,7 @@ pub fn list_with_hint(p: &Progress, icons: &[Option<Icon>], page: usize, s: f32,
         let y = ROW_TOP + slot as f32 * ROW_H;
         let (ix, iy, sz) = (16.0*s, (y+8.0)*s, 34.0*s);
         if let Some(Some(icon)) = icons.get(i) { c.image(icon, ix, iy, sz, t.icon_radius*s, (!done).then_some(t.locked_icon)); }
-        else if done { c.trophy(ix+sz/2.0, iy+sz/2.0, 15.0*s, t.text); }
+        else if done { c.trophy_outline(ix+sz/2.0, iy+sz/2.0, 15.0*s, t.text); }
         else { c.text("—", ix, iy, sz, sz, 13.0*s, &f.strong, t.muted, LINE | DT_CENTER); }
         if done {
             c.disc(47.0*s, (y+40.0)*s, 7.0*s, |x, y| backdrop(x, y).opaque());
@@ -604,7 +611,7 @@ pub fn list_with_hint(p: &Progress, icons: &[Option<Icon>], page: usize, s: f32,
             c.check(47.0*s, (y+40.0)*s, 6.0*s, t.on_accent);
         }
         c.text(&name, 62.0*s, (y+4.0)*s, 210.0*s, 21.0*s, 14.0*s, &f.strong, t.text, LINE);
-        if ps {c.trophy(315.0*s,(y+14.0)*s,19.0*s,trophy_color(trophy_grade(pts)));}else{c.text(&format!("{pts} G"), 275.0*s, (y+4.0)*s, 53.0*s, 21.0*s, 13.0*s, &f.body, if done { t.accent_text } else { t.muted }, LINE | DT_RIGHT);}
+        if ps {c.trophy_outline(315.0*s,(y+14.0)*s,19.0*s,trophy_color(trophy_grade(pts)));}else{c.text(&format!("{pts} G"), 275.0*s, (y+4.0)*s, 53.0*s, 21.0*s, 13.0*s, &f.body, if done { t.accent_text } else { t.muted }, LINE | DT_RIGHT);}
         c.text(&how, 62.0*s, (y+26.0)*s, 266.0*s, 27.0*s, 12.0*s, &f.body, t.muted, WRAP);
         let pct = if done { 100 } else { e.pct.min(100) };
         let bar_w = if pct > 0 && !done { 220.0 } else { 266.0 };
@@ -649,25 +656,48 @@ fn nav_items(p:&crate::settings::Preferences,controller:bool)->(Vec<String>,Stri
     if controller {(pad_tokens(p.achievements_pad,p.ps_icons()),button_label(p.achievements_pad,p.ps_icons()),pad_tokens(p.settings_pad,p.ps_icons()),button_label(p.settings_pad,p.ps_icons()))}
     else {(key_tokens(p.achievements_key),crate::settings::shortcut_name(p.achievements_key),key_tokens(p.settings_key),crate::settings::shortcut_name(p.settings_key))}
 }
-pub fn nav_target(p:&crate::settings::Preferences,controller:bool,x:f32,y:f32)->Option<bool>{
+// Sidebar tab order: achievements, full Achievement Hub, settings.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum NavTarget { Tab(usize), Previous, Next }
+impl NavTarget {
+    pub fn resolve(self,current:usize)->usize {match self{Self::Tab(i)=>i.min(2),Self::Previous=>(current+2)%3,Self::Next=>(current+1)%3}}
+}
+fn nav_widths(p:&crate::settings::Preferences,controller:bool)->(f32,f32){
+    let (l,ll,r,rl)=nav_items(p,controller);
+    (prompt_width(&l,&ll).min(80.0),prompt_width(&r,&rl).min(80.0))
+}
+pub fn nav_target(p:&crate::settings::Preferences,controller:bool,x:f32,y:f32)->Option<NavTarget>{
     if !(8.0..40.0).contains(&y){return None;}
-    let (l,ll,r,rl)=nav_items(p,controller);let lw=prompt_width(&l,&ll);let rw=prompt_width(&r,&rl);
-    let split=16.0+lw+5.0+42.0+2.5;let end=16.0+lw+5.0+42.0+5.0+42.0+5.0+rw;
-    if x>=16.0&&x<split{Some(false)}else if x>=split&&x<=end{Some(true)}else{None}
+    let (lw,rw)=nav_widths(p,controller);let start=16.0+lw+5.0;
+    if (16.0..start-2.5).contains(&x){return Some(NavTarget::Previous);}
+    for i in 0..3 {let left=start+i as f32*47.0;if (left-2.5..left+44.5).contains(&x){return Some(NavTarget::Tab(i));}}
+    let end=start+141.0;
+    if (end-2.5..end+rw).contains(&x){Some(NavTarget::Next)}else{None}
+}
+fn nav_prompt(c:&mut Canvas,x:f32,s:f32,tokens:&[String],label:&str,w:f32,theme:&Theme){
+    if prompt_width(tokens,label)<=w{prompt(c,x,10.0,s,tokens,label,w,theme);}
+    else{let t=&theme.panel;c.rrect(x*s,12.0*s,w*s,21.0*s,3.0*s,t.keycap);c.text(label,(x+2.0)*s,12.0*s,(w-4.0)*s,21.0*s,9.0*s,&theme.fonts.strong,t.keycap_text,LINE|DT_CENTER);}
 }
 fn navigation(c:&mut Canvas,s:f32,controller:bool,p:&crate::settings::Preferences,settings:bool,theme:&Theme){
+    navigation_at(c,s,0.0,controller,p,if settings{2}else{0},theme);
+}
+// Shared strip for sidebar, full Hub and Settings. x offset is in logical units.
+fn navigation_at(c:&mut Canvas,s:f32,offset:f32,controller:bool,p:&crate::settings::Preferences,active_tab:usize,theme:&Theme){
     let t=&theme.panel;
-    let (l,ll,r,rl)=nav_items(p,controller);let lw=prompt_width(&l,&ll);let rw=prompt_width(&r,&rl);
-    prompt(c,16.0,10.0,s,&l,&ll,lw,theme);
-    let start=16.0+lw+5.0;
-    for (i,active) in [!settings,settings].into_iter().enumerate(){
-        let x=start+i as f32*47.0;
+    let (l,ll,r,rl)=nav_items(p,controller);let (lw,rw)=nav_widths(p,controller);
+    nav_prompt(c,offset+16.0,s,&l,&ll,lw,theme);
+    let start=offset+16.0+lw+5.0;
+    for i in 0..3 {
+        let x=start+i as f32*47.0;let active=i==active_tab;
         let (bg,fg)=if active{(t.tab_active,t.tab_active_text)}else{(t.tab,t.tab_text)};
         c.outline(x*s,10.0*s,42.0*s,25.0*s,s,t.tab_edge);
         c.rrect((x+1.0)*s,11.0*s,40.0*s,23.0*s,0.0,bg);
-        if i==0{c.trophy((x+21.0)*s,22.5*s,17.0*s,fg);}else{c.gear((x+21.0)*s,22.5*s,0.8*s,fg);}
+        match i {0=>c.trophy_outline((x+21.0)*s,22.5*s,17.0*s,fg),1=>{
+            // Three list rows, aligned to the existing trophy and gear glyphs.
+            for dy in [0.0f32,5.0,10.0]{c.rrect((x+12.0)*s,(16.5+dy)*s,3.0*s,2.0*s,s,fg);c.rrect((x+18.0)*s,(16.5+dy)*s,12.0*s,2.0*s,s,fg);}
+        },_=>c.gear((x+21.0)*s,22.5*s,0.8*s,fg)}
     }
-    prompt(c,start+94.0,10.0,s,&r,&rl,rw,theme);
+    nav_prompt(c,start+141.0,s,&r,&rl,rw,theme);
 }
 
 /// What the Interface page shows about themes.
@@ -799,7 +829,16 @@ mod layout_tests {
     use super::*;
     #[test] fn navigation_hit_targets() {
         let p=crate::settings::Preferences::default();
-        for controller in [true,false] {assert_eq!(nav_target(&p,controller,20.0,20.0),Some(false));assert_eq!(nav_target(&p,controller,130.0,20.0),Some(true));assert_eq!(nav_target(&p,controller,130.0,55.0),None);}
+        for controller in [true,false] {
+            let (lw,rw)=nav_widths(&p,controller);let start=16.0+lw+5.0;
+            assert_eq!(nav_target(&p,controller,20.0,20.0),Some(NavTarget::Previous));
+            for i in 0..3 {assert_eq!(nav_target(&p,controller,start+i as f32*47.0+21.0,20.0),Some(NavTarget::Tab(i)));}
+            assert_eq!(nav_target(&p,controller,start+141.0+rw/2.0,20.0),Some(NavTarget::Next));
+            assert_eq!(nav_target(&p,controller,130.0,55.0),None);
+            assert!(start+141.0+rw<=PANEL_W-16.0);
+        }
+        assert_eq!(NavTarget::Next.resolve(0),1);assert_eq!(NavTarget::Next.resolve(1),2);assert_eq!(NavTarget::Next.resolve(2),0);
+        assert_eq!(NavTarget::Previous.resolve(0),2);assert_eq!(NavTarget::Previous.resolve(1),0);assert_eq!(NavTarget::Previous.resolve(2),1);
     }
     #[test]
     fn drawer_covers_all_achievements_and_fits_client() {

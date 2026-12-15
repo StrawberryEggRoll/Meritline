@@ -56,10 +56,11 @@ HRESULT setup(Host* h, ICoreWebView2CompositionController* composition) {
     if(FAILED(hr=c2->put_DefaultBackgroundColor(clear)))return hr;
     ComPtr<ICoreWebView2Controller3> c3;
     if(SUCCEEDED(h->controller.As(&c3))){
-        c3->put_ShouldDetectMonitorScaleChanges(FALSE);
-        c3->put_BoundsMode(COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS);
-        c3->put_RasterizationScale(1.0);
-    }
+        if(FAILED(hr=c3->put_ShouldDetectMonitorScaleChanges(FALSE)))return hr;
+        if(FAILED(hr=c3->put_BoundsMode(COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS)))return hr;
+        if(FAILED(hr=c3->put_RasterizationScale(1.0)))return hr;
+    }else{return E_NOINTERFACE;}
+    if(FAILED(hr=h->controller->put_ZoomFactor(1.0)))return hr;
     if(FAILED(hr=DCompositionCreateDevice(nullptr,IID_PPV_ARGS(&h->device))))return hr;
     if(FAILED(hr=h->device->CreateTargetForHwnd(h->hwnd,TRUE,&h->target)))return hr;
     if(FAILED(hr=h->device->CreateVisual(&h->root)))return hr;
@@ -131,8 +132,8 @@ extern "C" long merit_web_error(){return g?g->error:E_FAIL;}
 extern "C" void merit_web_hide(){if(g&&g->hwnd)ShowWindow(g->hwnd,SW_HIDE);}
 extern "C" int merit_web_place(int x,int y,int w,int h){
     if(!g||!g->controller||g->state<1||w<=0||h<=0)return 0;
-    RECT r{0,0,w,h};if(FAILED(g->controller->put_Bounds(r)))return 0;
     if(!SetWindowPos(g->hwnd,HWND_TOPMOST,x,y,w,h,SWP_NOACTIVATE|SWP_SHOWWINDOW))return 0;
+    RECT r{0,0,w,h};if(FAILED(g->controller->put_Bounds(r)))return 0;
     g->controller->NotifyParentWindowPositionChanged();return 1;
 }
 extern "C" int merit_web_play(const wchar_t* script){
@@ -160,7 +161,11 @@ int wmain(int argc,wchar_t** argv){
     SetHandleInformation(GetStdHandle(STD_INPUT_HANDLE),HANDLE_FLAG_INHERIT,0);
     SetHandleInformation(GetStdHandle(STD_OUTPUT_HANDLE),HANDLE_FLAG_INHERIT,0);
     SetHandleInformation(GetStdHandle(STD_ERROR_HANDLE),HANDLE_FLAG_INHERIT,0);
+    // HUB20: the separate host owns physical-pixel geometry, not the LARP process.
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    if(!AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(),DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)){
+        if(!SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)){report_event("FAIL");return 2;}
+    }
     DWORD pid=wcstoul(argv[1],nullptr,10);HWND game=reinterpret_cast<HWND>(static_cast<UINT_PTR>(_wcstoui64(argv[2],nullptr,10)));
     HANDLE parent=OpenProcess(SYNCHRONIZE,FALSE,pid);DWORD owner=0;GetWindowThreadProcessId(game,&owner);
     if(!parent||owner!=pid){if(parent)CloseHandle(parent);report_event("FAIL");return 2;}
@@ -168,11 +173,36 @@ int wmain(int argc,wchar_t** argv){
     auto finish=[&](int code){merit_web_hide();if(active)event_id("FAIL",active);CloseHandle(parent);return code;};
     Bytes shell=resource(101),ps=resource(102),xb=resource(103);
     if(!shell.p||!ps.p||!xb.p||merit_web_init(shell.p,shell.n,ps.p,ps.n,xb.p,xb.n,argv[3])<0)return finish(2);
-    auto place=[&](int x,int y,int w,int h,int corner){
-        if(w<=0||h<=0||w>16384||h>16384||corner<0||corner>5)return false;
-        static const wchar_t* names[]={L"top-left",L"top-center",L"top-right",L"bottom-left",L"bottom-center",L"bottom-right"};
-        std::wstring js=L"window.meritlineHostCorner(\"";js+=names[corner];js+=L"\")";
-        return merit_web_place(x,y,w,h)&&SUCCEEDED(g->web->ExecuteScript(js.c_str(),nullptr));
+    // Positions are normalized to the game client in millionths. Convert in this
+    // PMv2 process so Windows DPI virtualization cannot displace console toasts.
+    constexpr int unit=1000000;
+    int nx=0,ny=0,nw=0,nh=0,ncorner=0;
+    int lastX=0,lastY=0,lastW=0,lastH=0,lastCorner=-1;
+    auto refresh_place=[&](bool force){
+        RECT client{};
+        if(!GetClientRect(game,&client))return false;
+        POINT tl{client.left,client.top},br{client.right,client.bottom};
+        if(!ClientToScreen(game,&tl)||!ClientToScreen(game,&br))return false;
+        int cw=br.x-tl.x,ch=br.y-tl.y;
+        if(cw<=0||ch<=0||cw>32768||ch>32768)return false;
+        int x=tl.x+MulDiv(nx,cw,unit),y=tl.y+MulDiv(ny,ch,unit);
+        int w=tl.x+MulDiv(nx+nw,cw,unit)-x,h=tl.y+MulDiv(ny+nh,ch,unit)-y;
+        if(w<=0||h<=0||w>16384||h>16384)return false;
+        if(!force&&x==lastX&&y==lastY&&w==lastW&&h==lastH&&ncorner==lastCorner)return true;
+        if(!merit_web_place(x,y,w,h))return false;
+        if(force||ncorner!=lastCorner){
+            static const wchar_t* names[]={L"top-left",L"top-center",L"top-right",L"bottom-left",L"bottom-center",L"bottom-right"};
+            std::wstring js=L"window.meritlineHostCorner(\"";js+=names[ncorner];js+=L"\")";
+            if(FAILED(g->web->ExecuteScript(js.c_str(),nullptr)))return false;
+        }
+        lastX=x;lastY=y;lastW=w;lastH=h;lastCorner=ncorner;
+        std::printf("HUB20_GEOMETRY dpi=%u client=%d,%d,%d,%d toast=%d,%d,%d,%d corner=%d\n",GetDpiForWindow(game),tl.x,tl.y,cw,ch,x,y,w,h,ncorner);std::fflush(stdout);
+        return true;
+    };
+    auto place=[&](int x,int y,int w,int h,int corner,bool force){
+        if(x<0||y<0||x>unit||y>unit||w<=0||h<=0||w>unit-x||h>unit-y||corner<0||corner>5)return false;
+        nx=x;ny=y;nw=w;nh=h;ncorner=corner;
+        return refresh_place(force);
     };
     for(;;){
         MSG msg{};while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){if(msg.message==WM_QUIT)return finish(2);TranslateMessage(&msg);DispatchMessageW(&msg);}
@@ -184,6 +214,7 @@ int wmain(int argc,wchar_t** argv){
             if(GetForegroundWindow()!=game){merit_web_stop();event_id("CANCEL",active);active=0;}
             else if(state==3){merit_web_stop();event_id("DONE",active);active=0;}
             else if(GetTickCount64()>=deadline){merit_web_stop();event_id("FAIL",active);active=0;}
+            else if(!refresh_place(false)){merit_web_stop();event_id("CANCEL",active);active=0;}
             else if(!started&&g->started){started=true;event_id("START",active);}
         }
         DWORD available=0;if(!PeekNamedPipe(input,nullptr,0,nullptr,&available,nullptr))return finish(0);
@@ -195,12 +226,12 @@ int wmain(int argc,wchar_t** argv){
                 if(!(line>>id)||!id)continue;
                 if(command=="STOP"){if(active==id){merit_web_stop();active=0;}continue;}
                 int x,y,w,h,corner;if(!(line>>x>>y>>w>>h>>corner))continue;
-                if(command=="PLACE"){if(active==id&&!place(x,y,w,h,corner))return finish(2);continue;}
+                if(command=="PLACE"){if(active==id&&!place(x,y,w,h,corner,false))return finish(2);continue;}
                 if(command!="PLAY")continue;
                 if(active){merit_web_stop();event_id("CANCEL",active);active=0;}
                 if(!ready||GetForegroundWindow()!=game){event_id("CANCEL",id);continue;}
                 std::string script;std::getline(line,script);auto ws=widen(script);active=id;g->request=id;started=false;deadline=GetTickCount64()+25000;
-                if(ws.empty()||!place(x,y,w,h,corner)||!merit_web_play(ws.c_str()))return finish(2);
+                if(ws.empty()||!place(x,y,w,h,corner,true)||!merit_web_play(ws.c_str()))return finish(2);
             }
             if(!PeekNamedPipe(input,nullptr,0,nullptr,&available,nullptr))return finish(0);
         }

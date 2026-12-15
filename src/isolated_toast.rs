@@ -7,7 +7,13 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::win::RECT;
 static HOST: &[u8] = include_bytes!("isolated_assets/MeritlineToastHost.exe");
+// HUB20: IPC geometry uses millionths of the game client, never virtualized desktop pixels.
+const UNIT:i64=1_000_000;
 type Pos = (i32,i32,i32,i32,u8);
+fn fraction(v:i32,span:i32)->Option<i32>{
+    if span<=0||v<0||v>span{return None;}
+    Some(((i64::from(v)*UNIT+i64::from(span)/2)/i64::from(span)) as i32)
+}
 fn corner_code(c:crate::settings::Corner)->u8{use crate::settings::Corner::*;match c{TopLeft=>0,TopCenter=>1,TopRight=>2,BottomLeft=>3,BottomCenter=>4,BottomRight=>5}}
 fn corner_name(c:crate::settings::Corner)->&'static str{["top-left","top-center","top-right","bottom-left","bottom-center","bottom-right"][corner_code(c) as usize]}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -50,6 +56,7 @@ fn run_host(game:usize, requests:Receiver<Request>, ready:Arc<AtomicBool>) {
             if !ready.load(Ordering::Acquire)&&boot.elapsed()>Duration::from_secs(25){break;}
             while let Ok(line)=line_rx.try_recv(){
                 if line=="READY"{ready.store(true,Ordering::Release);super::log(&format!("FIX12 warm renderer ready in {}ms",boot.elapsed().as_millis()));continue;}
+                if line.starts_with("HUB20_GEOMETRY "){super::log(&line);continue;}
                 let Some((kind,id))=line.split_once(' ') else{super::log(&format!("FIX12 host: {line}"));continue;};
                 let Ok(id)=id.parse::<u64>() else{continue;};
                 if let Some((current,tx))=active.as_ref(){if *current==id{
@@ -73,37 +80,71 @@ fn run_host(game:usize, requests:Receiver<Request>, ready:Arc<AtomicBool>) {
 }
 pub struct Clip {pub style:usize,pub width:i32,pub height:i32,tx:Sender<Request>,rx:Receiver<Event>,id:u64,last:Pos,deadline:Instant,queued:Instant,pub started:bool}
 impl Clip {
-    fn position(style:usize,width:i32,height:i32,area:RECT,corner:crate::settings::Corner,cw:f32,ch:f32)->Option<Pos>{
+    fn position(style:usize,width:i32,height:i32,area:RECT,corner:crate::settings::Corner,client:RECT)->Option<Pos>{
+        let cw=client.right-client.left;let ch=client.bottom-client.top;
         let rw=area.right-area.left;let rh=area.bottom-area.top;
-        if rw<=0||rh<=0{return None;}
-        let s=(cw/1920.0).min(ch/1080.0).min(rw as f32/width as f32).min(rh as f32/height as f32);
+        if cw<=0||ch<=0||rw<=0||rh<=0||width<=0||height<=0||area.left<client.left||area.top<client.top||area.right>client.right||area.bottom>client.bottom{return None;}
+        let s=(cw as f32/1920.0).min(ch as f32/1080.0).min(rw as f32/width as f32).min(rh as f32/height as f32);
         if s<=0.0||!s.is_finite(){return None;}
-        let w=(width as f32*s).round().max(1.0) as i32;let h=(height as f32*s).round().max(1.0) as i32;
-        // Xbox canvas is clipped to the available area; the renderer anchors its visible pill at 24 logical px. PS margins are unchanged.
-        let margin=if style==2{0}else{(16.0*s).round() as i32};
-        let (x,y)=super::toast_origin(area,w,h,margin,corner);Some((x,y,w,h,corner_code(corner)))
+        let w=((width as f32*s).round() as i32).clamp(1,rw);let h=((height as f32*s).round() as i32).clamp(1,rh);
+        // Preserve original canvas size, animation and Xbox internal 24px anchor.
+        let margin=(if style==2{0}else{(16.0*s).round() as i32}).min(rw-w).min(rh-h).max(0);
+        let (x,y)=super::toast_origin(area,w,h,margin,corner);
+        let left=fraction(x-client.left,cw)?;let top=fraction(y-client.top,ch)?;
+        let right=fraction(x+w-client.left,cw)?;let bottom=fraction(y+h-client.top,ch)?;
+        Some((left,top,right-left,bottom-top,corner_code(corner)))
     }
-    pub fn launch(service:&Service,variant:&str,id:usize,preview:bool,hold:f32,area:RECT,corner:crate::settings::Corner,cw:f32,ch:f32)->Option<Self>{
+    pub fn launch(service:&Service,variant:&str,id:usize,preview:bool,hold:f32,area:RECT,corner:crate::settings::Corner,client:RECT)->Option<Self>{
         let (style,grade)=variant.split_once('-')?;
         let (style_id,width,height)=match style{"xbox"=>(2,672,294),"ps4"=>(3,554,100),"ps5"=>(4,680,136),_=>return None};
         let (title,score,description)=if preview{(crate::settings::new_text("Test notification","Testar notificação").to_owned(),if grade=="rare"{50}else{10},crate::settings::new_text("Notification preview","Prévia da notificação").to_owned())}else{if id>=crate::data::LIST.len(){return None;}let(t,s,d)=crate::locale::entry(id);(t,s,d.to_string())};
         let lang=crate::settings::new_text("en","pt-BR");
         let request_id=service.next.fetch_add(1,Ordering::Relaxed);
         let script=format!("window.meritlineHostPlay({{style:{},variant:{},grade:{},title:{},description:{},score:{},duration:{},language:{},corner:{},requestId:{}}})",json(style),json(grade),json(grade),json(&title),json(&description),score,hold.clamp(3.0,15.0),json(lang),json(corner_name(corner)),json(&request_id.to_string()));
-        let pos=Self::position(style_id,width,height,area,corner,cw,ch)?;
+        let pos=Self::position(style_id,width,height,area,corner,client)?;
         if !service.ready(){return None;}
         let (events,rx)=mpsc::channel();service.tx.send(Request::Play(request_id,script,pos,events)).ok()?;
         Some(Self{style:style_id,width,height,tx:service.tx.clone(),rx,id:request_id,last:pos,deadline:Instant::now()+Duration::from_millis(1500),queued:Instant::now(),started:false})
     }
-    pub fn tick(&mut self,area:RECT,corner:crate::settings::Corner,cw:f32,ch:f32)->Option<Event>{
+    pub fn tick(&mut self,area:RECT,corner:crate::settings::Corner,client:RECT)->Option<Event>{
         match self.rx.try_recv(){
             Ok(Event::Started)=>{self.started=true;super::log(&format!("FIX12 toast start latency={}ms",self.queued.elapsed().as_millis()));self.deadline=Instant::now()+Duration::from_secs(25);return Some(Event::Started)},
             Ok(ev)=>return Some(ev),Err(TryRecvError::Disconnected)=>return Some(Event::Failed),Err(TryRecvError::Empty)=>{}
         }
         if Instant::now()>=self.deadline{return Some(Event::Failed);}
-        let Some(p)=Self::position(self.style,self.width,self.height,area,corner,cw,ch) else{return Some(Event::Cancelled)};
+        let Some(p)=Self::position(self.style,self.width,self.height,area,corner,client) else{return Some(Event::Cancelled)};
         if p!=self.last{if self.tx.send(Request::Place(self.id,p)).is_err(){return Some(Event::Failed);}self.last=p;}
         None
     }
 }
 impl Drop for Clip{fn drop(&mut self){let _=self.tx.send(Request::Stop(self.id));}}
+#[cfg(test)]
+mod responsive_tests{
+    use super::*;
+    use crate::settings::Corner::*;
+    fn physical(p:Pos,w:i32,h:i32)->(i32,i32,i32,i32){
+        let cv=|v:i32,n:i32|((i64::from(v)*i64::from(n)+UNIT/2)/UNIT) as i32;
+        let x=cv(p.0,w);let y=cv(p.1,h);(x,y,cv(p.0+p.2,w)-x,cv(p.1+p.3,h)-y)
+    }
+    #[test]fn same_anchor_at_4k_dpi_scales(){
+        for (style,w,h) in [(2,672,294),(3,554,100),(4,680,136)]{
+            for corner in [TopLeft,TopCenter,TopRight,BottomLeft,BottomCenter,BottomRight]{
+                let mut baseline=None;
+                for (cw,ch) in [(3840,2160),(3072,1728),(2560,1440),(1920,1080)]{
+                    let r=RECT{left:-1200,top:50,right:-1200+cw,bottom:50+ch};
+                    let p=Clip::position(style,w,h,r,corner,r).unwrap();let b=physical(p,3840,2160);
+                    if let Some(a)=baseline{let a:(i32,i32,i32,i32)=a;for d in [a.0-b.0,a.1-b.1,a.2-b.2,a.3-b.3]{assert!(d.abs()<=3);}}else{baseline=Some(b);}
+                    assert!(b.0>=0&&b.1>=0&&b.0+b.2<=3840&&b.1+b.3<=2160);
+                }
+            }
+        }
+    }
+    #[test]fn sidebar_and_window_origin(){
+        let r=RECT{left:-1920,top:100,right:0,bottom:1180};
+        let area=RECT{left:r.left+344,..r};
+        let p=Clip::position(4,680,136,area,TopLeft,r).unwrap();
+        assert_eq!(physical(p,1920,1080),(360,16,680,136));
+        let p=Clip::position(2,672,294,area,BottomCenter,r).unwrap();
+        assert_eq!(physical(p,1920,1080),(796,786,672,294));
+    }
+}
