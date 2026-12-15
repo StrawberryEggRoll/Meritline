@@ -2158,6 +2158,7 @@ mod tests {
     #[test]
     fn lb_rb_chord_guards_against_staggered_release_tab_switch() {
         let mut app = test_app();
+        app.prefs.controller = 0x0300;
         assert!(!app.list_open);
 
         // Press LB + RB on slot 0 to open the overlay.
