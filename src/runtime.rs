@@ -142,54 +142,9 @@ unsafe fn patch_if(slot: usize, expected: usize, hook: usize) -> bool {
 fn owner_label(mods: &[Image], ptr: usize) -> String {
     mods.iter().find(|m| ptr >= m.base && ptr - m.base < m.size).map(|m| format!("{}+{:#x}",m.name,ptr-m.base)).unwrap_or_else(|| format!("unmapped/other {ptr:#x}"))
 }
-unsafe fn install_hooks() {
-    let wait_image = Instant::now();
-    let image = loop {
-        if let Some(b) = find_image() { break b; }
-        if wait_image.elapsed() > Duration::from_secs(120) { log("supported image not found or ambiguous; hooks off"); return; }
-        std::thread::sleep(Duration::from_millis(200));
-    };
-    log(&format!("supported image candidate: {} base={:#x} size={}",image.name,image.base,image.size));
-    if image.name == KNOWN_IMAGES[1] && image.size != 184995840 { log("AMD mapped image size differs from verified observation; hooks off"); return; }
-    if image.size < SLOT_SET_BODY_STRING + 8 { log("image too small; hooks off"); return; }
-    let slot = image.base + SLOT_SET_BODY_BYTES;
-    let other = image.base + SLOT_SET_BODY_STRING;
-    let started = Instant::now();
-    let mut last = None;
-    let (bytes, string) = loop {
-        let (Some(a), Some(b)) = (read_slot(slot), read_slot(other)) else { log("unreadable import slots; hooks off"); return; };
-        let mods = images();
-        if last != Some((a,b)) {
-            log(&format!("IAT candidates: bytes={} string={}",owner_label(&mods,a),owner_label(&mods,b)));
-            last = Some((a,b));
-        }
-        // The original build guard is retained: two known offsets into the same enumerated PE,
-        // both executable. If exports are available, require them to match as well.
-        if let (Some(base_a), Some(base_b)) = (a.checked_sub(RVA_SET_BODY_BYTES), b.checked_sub(RVA_SET_BODY_STRING)) {
-            if base_a == base_b && executable(a) && executable(b) {
-                if let Some(m) = mods.iter().find(|m| m.base == base_a && m.size > RVA_SET_BODY_STRING && m.base != image.base) {
-                    if protection(m.base, 2).is_some() && (m.base as *const u16).read() == 0x5a4d {
-                        let ea = GetProcAddress(m.base as HANDLE, b"HCHttpCallRequestSetRequestBodyBytes\0".as_ptr()) as usize;
-                        let eb = GetProcAddress(m.base as HANDLE, b"HCHttpCallRequestSetRequestBodyString\0".as_ptr()) as usize;
-                        if (ea != 0 && ea != a) || (eb != 0 && eb != b) { log("libHttpClient exports mismatch; hooks off"); return; }
-                        log(&format!("libHttpClient pair validated: {} exports_available={}/{}",m.name,ea!=0,eb!=0));
-                        break (a,b);
-                    }
-                }
-            }
-        }
-        if started.elapsed() > Duration::from_secs(45) { log("libHttpClient pair not verified; hooks off (no changes to game)"); return; }
-        std::thread::sleep(Duration::from_millis(250));
-    };
-    ORIG_BYTES.store(bytes, Ordering::Release);
-    ORIG_STRING.store(string, Ordering::Release);
-    let ha = set_body_bytes as *const () as usize;
-    let hb = set_body_string as *const () as usize;
-    if !patch_if(slot, bytes, ha) { log("first slot changed or patch failed; hooks off"); return; }
-    if !patch_if(other, string, hb) { let ok = patch_if(slot, ha, bytes); log(&format!("second patch failed; rollback={ok}")); return; }
-    log(&format!("hooks in place (image {})",image.name));
-
-}
+#[path="adaptive_capture.rs"]
+mod adaptive_capture;
+unsafe fn install_hooks() { adaptive_capture::run(); }
 
 #[cfg(test)]
 mod image_tests {
@@ -391,7 +346,7 @@ mod placement_tests {
 }
 
 fn ui(rx: Receiver<(u32, u32)>) {
-    log("MERITLINE 1.4.0: startup (no in-process WebView2)");
+    log("MERITLINE 1.4.0 PILOT02 ADAPTIVE CAPTURE: startup (no in-process WebView2)");
     log("toast preview hotkey: Ctrl+Shift+Alt+T (visual/audio only; panel may be open)");
     let class = wide("VictoryAchievements");
     let wc = WNDCLASSW { style: 0, wndproc, cls_extra: 0, wnd_extra: 0, instance: unsafe { GetModuleHandleW(std::ptr::null()) },
@@ -1013,6 +968,7 @@ pub fn start() {
     let dir = state::dir();
     let _ = std::fs::create_dir_all(&dir);
     *LOG.lock().unwrap() = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("achievements.log")).ok();
+    log(&format!("STORAGE02 selected={}; host={:?}; no automatic merge",dir.display(),std::env::current_exe().ok().and_then(|p|p.file_name().map(|n|n.to_owned()))));
     let (tx, rx) = channel();
     let _ = TX.set(Mutex::new(tx));
     std::thread::spawn(|| unsafe { install_hooks() });
