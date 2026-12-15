@@ -179,6 +179,21 @@ No additional overlay installer or compilation is required when using a precompi
 
 When upgrading from an older version, keep your existing saves and local achievement data. There is no need to start a new game.
 
+### Linux (PengVIn `pengvin_mod_v2` ABI 2.5)
+
+Meritline also builds as a native Linux `x86_64` `.so` plugin (`pengvin_mod_v2` ABI 2.5) for [PengVIn](https://iris.radicle.network/z2K8fticzSEZb5PF9YDFk2GHY3V3b) (`unstable` branch), rendering natively through PengVIn's `Overlay` and `AudioV25` interfaces without WebView2 or Wine GDI.
+
+1. Place `libachievements.so` (or rename it, e.g. `meritline.so`) in your PengVIn ASI folder (`<asi-root>/meritline.so` or `<asi-root>/plugins/meritline.so`).
+2. Configure `~/.config/PengVIn/config.toml`:
+   ```toml
+   [dev]
+   asi = "/path/to/asi"
+   ```
+3. Launch the game normally.
+   - Settings and theme selection are stored in `<mod>.ini` next to the `.so` (e.g. `meritline.ini`).
+   - Progress (`progress.txt`), pinned achievements, custom themes (`themes/`), custom icons (`icons/`), and logs (`achievements.log`) are stored in PengVIn's `data_dir` for the plugin.
+   - The default Linux controller toggle is **View + Menu** (since Guide/PS is not exposed in `VK_GAMEPAD_*`), and the default keyboard toggle is **Ctrl + Shift + F8**.
+
 ## Building from Source
 
 The source code is publicly available for transparency, community contributions, security review and independent compilation with compatible renderer inputs.

@@ -98,36 +98,43 @@ impl Themes {
         true
     }
 
+    fn log_line(msg: &str) {
+        #[cfg(windows)]
+        crate::runtime::log(msg);
+        #[cfg(not(windows))]
+        crate::linux_runtime::log(msg);
+    }
+
     fn reload(&mut self) {
         self.stamp = self.stamp();
         let loaded = self.selection.as_deref().and_then(|name| {
             let Some(path) = find(&self.data, name) else {
-                crate::runtime::log(&format!("theme: \"{name}\" is not in {}; using the built-in theme", folder(&self.data).display()));
+                Self::log_line(&format!("theme: \"{name}\" is not in {}; using the built-in theme", folder(&self.data).display()));
                 return None;
             };
             match read(&path) {
                 Ok(text) => {
                     let parsed = Theme::parse(&text);
                     for w in parsed.warnings.iter().take(20) {
-                        crate::runtime::log(&format!("theme {name}: {w}"));
+                        Self::log_line(&format!("theme {name}: {w}"));
                     }
                     Some((parsed.theme, name.to_owned(), path))
                 }
                 Err(e) => {
-                    crate::runtime::log(&format!("theme: cannot read {}: {e}; using the built-in theme", path.display()));
+                    Self::log_line(&format!("theme: cannot read {}: {e}; using the built-in theme", path.display()));
                     None
                 }
             }
         });
         match loaded {
             Some((theme, name, path)) => {
-                crate::runtime::log(&format!("theme: {} from {}", theme.name, path.display()));
+                Self::log_line(&format!("theme: {} from {}", theme.name, path.display()));
                 (self.theme, self.name) = (theme, Some(name));
             }
             None => {
                 self.theme = Theme::builtin();
                 self.name = None;
-                crate::runtime::log(&format!("theme: {} (built-in)", self.theme.name));
+                Self::log_line(&format!("theme: {} (built-in)", self.theme.name));
             }
         }
     }

@@ -56,12 +56,31 @@ impl Progress {
         result
     }
 }
+static DATA_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+pub fn set_data_dir(path: PathBuf) {
+    let _ = DATA_DIR.set(path);
+}
 pub fn dir() -> PathBuf {
-    std::env::var_os("VICTORY_ACH_DIR").map(PathBuf::from).unwrap_or_else(|| {
+    if let Some(p) = std::env::var_os("VICTORY_ACH_DIR") {
+        return PathBuf::from(p);
+    }
+    if let Some(p) = DATA_DIR.get() {
+        return p.clone();
+    }
+    #[cfg(windows)]
+    {
         let mut folder = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(||PathBuf::from("."));
         folder.extend(["victory","Achievements"]);
         folder
-    })
+    }
+    #[cfg(not(windows))]
+    {
+        let mut folder = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+            .unwrap_or_else(|| PathBuf::from("."));
+        folder.extend(["Meritline", "Achievements"]);
+        folder
+    }
 }
 pub fn file() -> PathBuf { let mut path=dir();path.push("progress.txt");path }
 

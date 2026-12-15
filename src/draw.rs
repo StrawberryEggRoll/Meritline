@@ -5,8 +5,12 @@
 use crate::data::LIST;
 use crate::icons::Icon;
 use crate::state::Progress;
-use crate::theme::{Color, Fill, Font, Panel, Theme};
+use crate::theme::{Color, Panel};
+#[cfg(windows)]
+use crate::theme::{Fill, Font, Theme};
+#[cfg(windows)]
 use crate::win::*;
+#[cfg(windows)]
 use std::ffi::c_void;
 #[path="dashboard.rs"]
 pub mod dashboard;
@@ -14,8 +18,12 @@ pub mod dashboard;
 /// Sans-serif faces to use when none of a font's faces is installed. Wine and Proton have no
 /// Segoe UI; Linux systems usually have one of the others, and Proton has Arial. Wine names its
 /// Arial "Liberation Sans", so both names are here.
+#[cfg(windows)]
 const FALLBACK_FACES: [&str; 7] = ["Segoe UI", "Noto Sans", "Selawik", "Open Sans", "Arial", "Liberation Sans", "DejaVu Sans"];
 
+#[cfg(windows)]
+mod gdi {
+use super::*;
 /// Whether the font selected into `dc` is `face`, and a name of the font GDI selected.
 /// GDI substitutes missing faces silently, and Wine hides some substitutions: for a face that a
 /// FontSubstitutes or Wine Replacements entry maps to another font, GetTextFaceW returns the
@@ -472,6 +480,9 @@ impl Drop for Canvas {
         }
     }
 }
+}
+#[cfg(windows)]
+pub use gdi::Canvas;
 
 pub const DT_CENTER: u32 = 0x1;
 pub const DT_RIGHT: u32 = 0x2;
@@ -509,14 +520,17 @@ pub fn fit_scale(w: f32, h: f32, base_w: f32, base_h: f32) -> f32 {
 }
 
 /// Arrows and the settings symbols: a plain face that has these glyphs, whatever the theme.
+#[cfg(windows)]
 fn symbols() -> Font {
     Font { face: "Segoe UI".into(), weight: 400, scale: 1.0, uppercase: false }
 }
 
 /// Compact toast: themed surface, original icon, no glow or decorative effects.
+#[cfg(windows)]
 pub fn toast(id: usize, icon: Option<&Icon>, s: f32, theme: &Theme) -> Option<Canvas> {
     toast_with_preview(id, icon, s, false, theme)
 }
+#[cfg(windows)]
 pub fn toast_with_preview(id: usize, icon: Option<&Icon>, s: f32, preview: bool, theme: &Theme) -> Option<Canvas> {
     let (name, score, how) = crate::locale::entry(id);
     let (t, f) = (&theme.toast, &theme.fonts);
@@ -546,6 +560,7 @@ pub fn toast_with_preview(id: usize, icon: Option<&Icon>, s: f32, preview: bool,
 }
 
 /// The drawer's background and the edge line on its inner side (away from the window edge).
+#[cfg(windows)]
 fn surface(c: &mut Canvas, s: f32, height: i32, t: &Panel, right_side: bool) {
     c.fill(0.0, 0.0, PANEL_W*s, height as f32, 0.0, &t.background);
     let x = if right_side { 0.0 } else { (PANEL_W-1.0)*s };
@@ -553,9 +568,11 @@ fn surface(c: &mut Canvas, s: f32, height: i32, t: &Panel, right_side: bool) {
 }
 
 /// Full-height sidebar, no floating container or card backgrounds.
+#[cfg(windows)]
 pub fn list(p: &Progress, icons: &[Option<Icon>], page: usize, s: f32, height: i32, theme: &Theme) -> Option<Canvas> {
     list_with_hint(p, icons, page, s, height, true, &crate::settings::Preferences::default(), theme)
 }
+#[cfg(windows)]
 pub fn list_with_hint(p: &Progress, icons: &[Option<Icon>], page: usize, s: f32, height: i32, controller_hint: bool, prefs: &crate::settings::Preferences, theme: &Theme) -> Option<Canvas> {
     if !s.is_finite() || s <= 0.0 { return None; }
     let page = page.min(pages().saturating_sub(1));
@@ -626,9 +643,9 @@ pub fn list_with_hint(p: &Progress, icons: &[Option<Icon>], page: usize, s: f32,
     Some(c)
 }
 
-fn trophy_grade(score:u32)->usize {if score>=40{1}else if score>=20{2}else{3}}
-fn trophy_color(g:usize)->Color {let (r,g,b)=[(180,199,230),(215,180,100),(192,200,211),(187,132,89)][g.min(3)];Color{r,g,b,a:255}}
-fn button_label(mask:u16,ps:bool)->String {
+pub(crate) fn trophy_grade(score:u32)->usize {if score>=40{1}else if score>=20{2}else{3}}
+pub(crate) fn trophy_color(g:usize)->Color {let (r,g,b)=[(180,199,230),(215,180,100),(192,200,211),(187,132,89)][g.min(3)];Color{r,g,b,a:255}}
+pub(crate) fn button_label(mask:u16,ps:bool)->String {
     use crate::settings as cfg;
     if !ps{return cfg::controller_name(mask);}
     if mask==0{return cfg::controller_name(mask);}
@@ -643,6 +660,7 @@ fn prompt_width(tokens:&[String],label:&str)->f32 {
     if !tokens.is_empty()&&tokens.len()<=4&&tokens.iter().all(|x|crate::prompts::get(x).is_some()) { tokens.len() as f32*25.0+(tokens.len()-1) as f32*3.0 }
     else {(label.chars().count() as f32*5.5+8.0).clamp(24.0,112.0)}
 }
+#[cfg(windows)]
 fn prompt(c:&mut Canvas,x:f32,y:f32,s:f32,tokens:&[String],label:&str,w:f32,theme:&Theme){
     if !tokens.is_empty()&&tokens.len()<=4&&tokens.iter().all(|x|crate::prompts::get(x).is_some()){
         for (i,k) in tokens.iter().enumerate(){if let Some(icon)=crate::prompts::get(k){c.image(icon,(x+i as f32*28.0)*s,y*s,25.0*s,0.0,None);}}
@@ -652,7 +670,7 @@ fn prompt(c:&mut Canvas,x:f32,y:f32,s:f32,tokens:&[String],label:&str,w:f32,them
         c.text(label,(x+2.0)*s,(y+2.0)*s,(w-4.0)*s,21.0*s,if label.len()>18{9.0*s}else{11.0*s},&theme.fonts.strong,t.keycap_text,LINE|DT_CENTER);
     }
 }
-fn nav_items(p:&crate::settings::Preferences,controller:bool)->(Vec<String>,String,Vec<String>,String){
+pub(crate) fn nav_items(p:&crate::settings::Preferences,controller:bool)->(Vec<String>,String,Vec<String>,String){
     if controller {(pad_tokens(p.achievements_pad,p.ps_icons()),button_label(p.achievements_pad,p.ps_icons()),pad_tokens(p.settings_pad,p.ps_icons()),button_label(p.settings_pad,p.ps_icons()))}
     else {(key_tokens(p.achievements_key),crate::settings::shortcut_name(p.achievements_key),key_tokens(p.settings_key),crate::settings::shortcut_name(p.settings_key))}
 }
@@ -662,7 +680,7 @@ pub enum NavTarget { Tab(usize), Previous, Next }
 impl NavTarget {
     pub fn resolve(self,current:usize)->usize {match self{Self::Tab(i)=>i.min(2),Self::Previous=>(current+2)%3,Self::Next=>(current+1)%3}}
 }
-fn nav_widths(p:&crate::settings::Preferences,controller:bool)->(f32,f32){
+pub(crate) fn nav_widths(p:&crate::settings::Preferences,controller:bool)->(f32,f32){
     let (l,ll,r,rl)=nav_items(p,controller);
     (prompt_width(&l,&ll).min(80.0),prompt_width(&r,&rl).min(80.0))
 }
@@ -674,14 +692,17 @@ pub fn nav_target(p:&crate::settings::Preferences,controller:bool,x:f32,y:f32)->
     let end=start+141.0;
     if (end-2.5..end+rw).contains(&x){Some(NavTarget::Next)}else{None}
 }
+#[cfg(windows)]
 fn nav_prompt(c:&mut Canvas,x:f32,s:f32,tokens:&[String],label:&str,w:f32,theme:&Theme){
     if prompt_width(tokens,label)<=w{prompt(c,x,10.0,s,tokens,label,w,theme);}
     else{let t=&theme.panel;c.rrect(x*s,12.0*s,w*s,21.0*s,3.0*s,t.keycap);c.text(label,(x+2.0)*s,12.0*s,(w-4.0)*s,21.0*s,9.0*s,&theme.fonts.strong,t.keycap_text,LINE|DT_CENTER);}
 }
+#[cfg(windows)]
 fn navigation(c:&mut Canvas,s:f32,controller:bool,p:&crate::settings::Preferences,settings:bool,theme:&Theme){
     navigation_at(c,s,0.0,controller,p,if settings{2}else{0},theme);
 }
 // Shared strip for sidebar, full Hub and Settings. x offset is in logical units.
+#[cfg(windows)]
 fn navigation_at(c:&mut Canvas,s:f32,offset:f32,controller:bool,p:&crate::settings::Preferences,active_tab:usize,theme:&Theme){
     let t=&theme.panel;
     let (l,ll,r,rl)=nav_items(p,controller);let (lw,rw)=nav_widths(p,controller);
@@ -711,6 +732,7 @@ pub struct ThemeRow<'a> {
 }
 
 /// The settings pages: the root list of categories, or one category's rows.
+#[cfg(windows)]
 pub fn preferences(p:&crate::settings::Preferences,page:usize,selected:usize,s:f32,height:i32,saved:bool,capture:Option<Option<usize>>,pad_capture:Option<u16>,capture_error:bool,capture_settings:usize,controller_hint:bool,_gate_installed:bool,theme:&Theme,themes:&ThemeRow)->Option<Canvas>{
     use crate::settings::{self as cfg,tr};
     let (t,f)=(&theme.panel,&theme.fonts);
@@ -865,6 +887,7 @@ mod layout_tests {
         [p >> 24, (p >> 16) & 255, (p >> 8) & 255, p & 255]
     }
 
+    #[cfg(windows)]
     #[test]
     fn missing_faces_fall_back_to_an_installed_sans_serif_face() {
         let mut c = Canvas::new(8, 8).expect("canvas");
@@ -884,6 +907,7 @@ mod layout_tests {
         assert!(names_match(fallback, &names(&mut c, &installed)));
     }
 
+    #[cfg(windows)]
     #[test]
     fn face_names_match_the_font_file() {
         let names = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -896,6 +920,7 @@ mod layout_tests {
         assert!(!names_match("Noto Sans", &names(&["Noto Serif"])));
     }
 
+    #[cfg(windows)]
     #[test]
     fn translucent_text_blends_with_the_surface() {
         let font = Font { face: "Segoe UI".into(), weight: 700, scale: 1.0, uppercase: false };
@@ -910,6 +935,7 @@ mod layout_tests {
         assert_eq!(brightest(0), 0);
     }
 
+    #[cfg(windows)]
     #[test]
     fn themed_surfaces_use_the_theme_backgrounds() {
         let classic = Theme::parse(include_str!("../themes/classic.ini")).theme;

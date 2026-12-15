@@ -3,19 +3,19 @@ use super::*;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-const W:f32=1440.0;
-const H:f32=1080.0;
-const LEFT:f32=100.0;
-const RIGHT:f32=1340.0;
-const PLATINUM:usize=LIST.len();
+pub(crate) const W:f32=1440.0;
+pub(crate) const H:f32=1080.0;
+pub(crate) const LEFT:f32=100.0;
+pub(crate) const RIGHT:f32=1340.0;
+pub(crate) const PLATINUM:usize=LIST.len();
 fn tr(en:&'static str,pt:&'static str)->&'static str{crate::settings::new_text(en,pt)}
-fn title(ps:bool)->&'static str{if ps{tr("Trophies","Troféus")}else{tr("Achievements","Conquistas")}}
-fn grade(id:usize)->usize{if id==PLATINUM{0}else{super::trophy_grade(LIST[id].1)}}
-fn grade_name(g:usize)->&'static str{match g{0=>tr("Platinum","Platina"),1=>tr("Gold","Ouro"),2=>tr("Silver","Prata"),_=>tr("Bronze","Bronze")}}
-fn done(p:&Progress,id:usize)->bool{if id==PLATINUM{p.unlocked().0==LIST.len()}else{p.items[id].unlocked_at!=0}}
-fn details(id:usize)->(String,u32,String){if id==PLATINUM{(grade_name(0).into(),0,tr("Unlock all original achievements","Desbloqueie todas as conquistas originais").into())}else{crate::locale::entry(id)}}
-fn observed(p:&Progress,id:usize)->u64{if id==PLATINUM{if done(p,id){p.items.iter().map(|v|v.unlocked_at).max().unwrap_or(0)}else{0}}else{p.items[id].unlocked_at}}
-fn date_utc(at:u64)->String{
+pub(crate) fn title(ps:bool)->&'static str{if ps{tr("Trophies","Troféus")}else{tr("Achievements","Conquistas")}}
+pub(crate) fn grade(id:usize)->usize{if id==PLATINUM{0}else{super::trophy_grade(LIST[id].1)}}
+pub(crate) fn grade_name(g:usize)->&'static str{match g{0=>tr("Platinum","Platina"),1=>tr("Gold","Ouro"),2=>tr("Silver","Prata"),_=>tr("Bronze","Bronze")}}
+pub(crate) fn done(p:&Progress,id:usize)->bool{if id==PLATINUM{p.unlocked().0==LIST.len()}else{p.items[id].unlocked_at!=0}}
+pub(crate) fn details(id:usize)->(String,u32,String){if id==PLATINUM{(grade_name(0).into(),0,tr("Unlock all original achievements","Desbloqueie todas as conquistas originais").into())}else{crate::locale::entry(id)}}
+pub(crate) fn observed(p:&Progress,id:usize)->u64{if id==PLATINUM{if done(p,id){p.items.iter().map(|v|v.unlocked_at).max().unwrap_or(0)}else{0}}else{p.items[id].unlocked_at}}
+pub(crate) fn date_utc(at:u64)->String{
     if at==0 || at>253402300799{return String::new();}
     let z=(at/86400) as i64+719468;let era=z/146097;let doe=z-era*146097;
     let yoe=(doe-doe/1460+doe/36524-doe/146096)/365;let y=yoe+era*400;
@@ -26,30 +26,30 @@ fn date_utc(at:u64)->String{
 fn fold(s:&str)->String{s.to_lowercase().chars().map(|c|match c{'á'|'à'|'â'|'ã'|'ä'=>'a','é'|'è'|'ê'|'ë'=>'e','í'|'ì'|'î'|'ï'=>'i','ó'|'ò'|'ô'|'õ'|'ö'=>'o','ú'|'ù'|'û'|'ü'=>'u','ç'=>'c','ñ'=>'n',_=>c}).collect()}
 
 #[derive(Clone,Copy)]
-pub struct Geometry{pub w:i32,pub h:i32,s:f32,x:f32,y:f32}
+pub struct Geometry{pub w:i32,pub h:i32,pub(crate) s:f32,pub(crate) x:f32,pub(crate) y:f32}
 impl Geometry{
     pub fn new(w:f32,h:f32)->Self{let mut w=w.round().clamp(1.0,4096.0) as i32;let mut h=h.round().clamp(1.0,4096.0) as i32;if w as i64*h as i64>8_294_400{let k=(8_294_400.0/(w as f32*h as f32)).sqrt();w=(w as f32*k).floor().max(1.0) as i32;h=(h as f32*k).floor().max(1.0) as i32;}let s=(w as f32/W).min(h as f32/H);Self{w,h,s,x:(w as f32-W*s)/2.0,y:(h as f32-H*s)/2.0}}
     pub fn point(self,x:f32,y:f32)->(f32,f32){((x-self.x)/self.s,(y-self.y)/self.s)}
 }
 #[derive(Clone,Copy,PartialEq,Eq,Debug)]
-enum Filter{All,Done,Locked,Pinned}
+pub(crate) enum Filter{All,Done,Locked,Pinned}
 #[derive(Clone,Copy,PartialEq,Eq,Debug)]
-enum Sort{Game,Name,Score}
+pub(crate) enum Sort{Game,Name,Score}
 #[derive(Clone,Copy,Debug)]
 pub enum Action{Back,Filter,Sort,Prev,Next,Left,Right,Up,Down,Pin,Search,CursorLeft,CursorRight,Caps}
 #[derive(Clone,Copy,PartialEq,Eq,Debug)]
-enum Focus{Toolbar(usize),Pinned(usize),Rows,Footer(usize)}
+pub(crate) enum Focus{Toolbar(usize),Pinned(usize),Rows,Footer(usize)}
 // Native console-inspired keyboard: shared hit-test and drawing geometry.
 #[derive(Clone,Copy,PartialEq,Eq,Debug)]
-enum KeyboardStyle { Xbox, Ps4, Ps5 }
-impl KeyboardStyle { fn ps_buttons(self)->bool{matches!(self,Self::Ps4|Self::Ps5)} }
+pub(crate) enum KeyboardStyle { Xbox, Ps4, Ps5 }
+impl KeyboardStyle { pub(crate) fn ps_buttons(self)->bool{matches!(self,Self::Ps4|Self::Ps5)} }
 #[derive(Clone,Copy,PartialEq,Eq,Debug)]
-enum Key { Char(char), Shift, Symbols, Accent, Space, Delete, Clear, Done, CursorLeft, CursorRight }
+pub(crate) enum Key { Char(char), Shift, Symbols, Accent, Space, Delete, Clear, Done, CursorLeft, CursorRight }
 #[derive(Clone,Copy,Debug)]
-struct KeySlot { key:Key,x:f32,y:f32,w:f32,h:f32 }
+pub(crate) struct KeySlot { pub(crate) key:Key,pub(crate) x:f32,pub(crate) y:f32,pub(crate) w:f32,pub(crate) h:f32 }
 #[derive(Clone,Copy)]
-struct KeyboardFrame { x:f32,y:f32,w:f32,h:f32,r:f32 }
-fn keyboard_frame(style:KeyboardStyle)->KeyboardFrame{match style{
+pub(crate) struct KeyboardFrame { pub(crate) x:f32,pub(crate) y:f32,pub(crate) w:f32,pub(crate) h:f32,pub(crate) r:f32 }
+pub(crate) fn keyboard_frame(style:KeyboardStyle)->KeyboardFrame{match style{
     KeyboardStyle::Xbox=>KeyboardFrame{x:220.,y:306.,w:1000.,h:468.,r:14.},
     KeyboardStyle::Ps4=>KeyboardFrame{x:240.,y:298.,w:960.,h:484.,r:3.},
     KeyboardStyle::Ps5=>KeyboardFrame{x:230.,y:290.,w:980.,h:500.,r:22.},
@@ -77,7 +77,7 @@ fn keyboard_slots(style:KeyboardStyle,symbols:bool,accents:bool)->Vec<KeySlot>{
     push(Key::Done,r-side,bottom,side,bh);
     out
 }
-fn key_label(key:Key,shift:bool,symbols:bool,accents:bool)->String{match key{
+pub(crate) fn key_label(key:Key,shift:bool,symbols:bool,accents:bool)->String{match key{
     Key::Char(c)=>if shift{c.to_uppercase().collect()}else{c.to_string()},
     Key::Shift=>tr("Caps","Maiúsc.").into(),Key::Symbols=>if symbols||accents{"ABC".into()}else{tr("Symbols","Símbolos").into()},Key::Accent=>if accents{"ABC".into()}else{tr("Accents","Acentos").into()},
     Key::Space=>tr("Space","Espaço").into(),Key::Delete=>tr("Backspace","Apagar").into(),Key::Clear=>tr("Clear","Limpar").into(),Key::Done=>tr("Done","Buscar").into(),Key::CursorLeft|Key::CursorRight=>tr("Cursor","Cursor").into()}}
@@ -97,12 +97,14 @@ fn next_key(slots:&[KeySlot],selected:usize,a:Action)->usize{
     slots.iter().enumerate().filter(|(i,s)|*i!=selected&&score(s).0>1.)
         .min_by(|(_,a),(_,b)|score(a).1.total_cmp(&score(b).1)).map(|(i,_)|i).unwrap_or(selected)
 }
-fn toolbar_rect(i:usize,ps:bool)->(f32,f32,f32,f32){let dy=if ps{62.}else{0.};let (x,w)= [(100.,58.),(166.,126.),(300.,113.),(421.,104.),(991.,211.),(1212.,128.)][i.min(5)];(x,322.+dy,w,34.)}
+pub(crate) fn toolbar_rect(i:usize,ps:bool)->(f32,f32,f32,f32){let dy=if ps{62.}else{0.};let (x,w)= [(100.,58.),(166.,126.),(300.,113.),(421.,104.),(991.,211.),(1212.,128.)][i.min(5)];(x,322.+dy,w,34.)}
 #[derive(Clone,Copy,PartialEq,Eq)]
 pub enum Outcome{None,Changed,Back}
 // HUB21: game-owned statistic, read-only, no native execution or ScriptHook.
-mod native_playtime {
-    use std::{ffi::c_void, time::{Duration,Instant}};
+pub(crate) mod native_playtime {
+    use std::time::{Duration,Instant};
+    #[cfg(windows)]
+    use std::ffi::c_void;
     const STAT:u32=0xFCF37417;
     const OWNERS:[u32;3]=[0x5B5EEFFE,0xB3634B85,0x25350E5C];
     const MAX_MS:u64=100*365*24*60*60*1000;
@@ -186,6 +188,93 @@ mod native_playtime {
             Ok(v) // structural checks passed; temporal and value policy belongs to Reader
         }
     }
+    #[cfg(not(windows))]
+    mod host_mem {
+        use super::*;
+        use std::sync::OnceLock;
+        struct HostReader {
+            base: usize,
+            image_size: u32,
+            read_fn: fn(usize, &mut [u8]) -> bool,
+        }
+        static HOST: OnceLock<HostReader> = OnceLock::new();
+        pub(crate) fn set_host(base: usize, image_size: u32, read_fn: fn(usize, &mut [u8]) -> bool) {
+            let _ = HOST.set(HostReader { base, image_size, read_fn });
+        }
+        fn read(a: u64, n: usize) -> Result<Vec<u8>> {
+            let h = HOST.get().ok_or("host not initialized")?;
+            if a < 65536 || n == 0 || n > 8192 * 400 {
+                return Err("invalid read range");
+            }
+            let mut b = vec![0u8; n];
+            if !(h.read_fn)(a as usize, &mut b) {
+                return Err("memory unavailable");
+            }
+            Ok(b)
+        }
+        fn ptr(a: u64) -> Result<u64> { Ok(u64_at(&read(a, 8)?, 0)) }
+        fn check(a: u64, s: &[u8]) -> Result<()> {
+            if read(a, s.len())?.as_slice() != s { return Err("code signature mismatch"); }
+            Ok(())
+        }
+        pub(super) fn sample() -> Result<[u64; 3]> {
+            let h = HOST.get().ok_or("host not initialized")?;
+            if h.image_size != 184995840 { return Err("unsupported image size"); }
+            let b = h.base as u64;
+            check(b + 0x03307260, &[0x56,0x48,0x83,0xEC,0x20,0x48,0x89,0xCE,0x48,0x8B,0x0D,0x29,0xBD,0x61,0x07])?;
+            check(b + 0x012D0610, &[0x56,0x48,0x83,0xEC,0x20,0x48,0x89,0xCE,0x48,0x8B,0x0D,0x79,0x29,0x65,0x09])?;
+            check(b + 0x00698F40, ACCESSOR)?;
+            let masks = read(b + 0x0616F6A0, 32)?;
+            let mask = (0..4).fold(0u64, |a, i| a | u64_at(&masks, i * 8));
+            if mask != u64::MAX { return Err("unexpected accessor mask"); }
+            let global = b + 0x0A922F98;
+            let manager = ptr(global)?;
+            if ptr(manager)? != b + 0x063F1B30 { return Err("stat manager not ready"); }
+            if ptr(b + 0x063EA6C0 + 0xA0)? != b + 0x00698F40 { return Err("stat object accessor changed"); }
+            let table = manager + 8;
+            let header = read(table, 32)?;
+            let cap = u32_at(&header, 16) as usize;
+            let used = u32_at(&header, 20) as usize;
+            let data = u64_at(&header, 24);
+            if cap == 0 || cap > 8192 || !cap.is_power_of_two() || used == 0 || used > cap * 16 || data % 8 != 0 {
+                return Err("stat table bounds mismatch");
+            }
+            let all = read(data, cap * 400)?;
+            let mut hits = [None; 3];
+            for (k, bucket) in all.chunks_exact(400).enumerate() {
+                for i in 0..16 {
+                    let at = 16 + i * 24;
+                    if bucket[i] >= 128 || u32_at(bucket, at) != STAT || u32_at(bucket, at + 4) != 0 { continue; }
+                    let owner = u32_at(bucket, at + 8);
+                    let Some(index) = OWNERS.iter().position(|&x| x == owner) else { continue; };
+                    if hits[index].is_some() { return Err("duplicate owner record"); }
+                    hits[index] = Some((data + (k * 400 + at) as u64, data + (k * 400 + i) as u64, bucket[i], u64_at(bucket, at + 16)));
+                }
+            }
+            let mut v = [0u64; 3];
+            for i in 0..3 {
+                let (entry, ctl, control, obj) = hits[i].ok_or("playtime owner record missing")?;
+                if obj % 8 != 0 { return Err("unaligned stat object"); }
+                let object = read(obj, 32)?;
+                if u64_at(&object, 0) != b + 0x063EA6C0 || u32_at(&object, 8) != STAT || u32_at(&object, 12) != 0 || u32_at(&object, 16) != OWNERS[i] {
+                    return Err("stat object identity mismatch");
+                }
+                v[i] = decode(obj, u64_at(&object, 24), mask);
+                let e = read(entry, 24)?;
+                if u32_at(&e, 0) != STAT || u32_at(&e, 4) != 0 || u32_at(&e, 8) != OWNERS[i] || u64_at(&e, 16) != obj || read(ctl, 1)?[0] != control {
+                    return Err("stat entry moved");
+                }
+            }
+            let end = read(table, 32)?;
+            if ptr(global)? != manager || ptr(manager)? != b + 0x063F1B30 || end[16..32] != header[16..32] {
+                return Err("stat table changed during read");
+            }
+            Ok(v)
+        }
+    }
+    #[cfg(not(windows))]
+    pub(crate) use host_mem::set_host;
+
     pub(super) struct Reader { pub(super) total:Option<u64>, next:Instant, error:Option<&'static str>, reports:u8, previous:Option<(u64,Instant)>, mismatch:bool }
     impl Reader {
         pub(super) fn new()->Self{Self{total:None,next:Instant::now(),error:None,reports:0,previous:None,mismatch:false}}
@@ -209,7 +298,7 @@ mod native_playtime {
         pub(super) fn tick(&mut self)->Option<String>{
             let now=Instant::now();if now<self.next{return None;}self.next=now+Duration::from_secs(5);
             #[cfg(windows)] let result=win::sample();
-            #[cfg(not(windows))] let result:Result<[u64;3]>=Err("Windows only");
+            #[cfg(not(windows))] let result=host_mem::sample();
             match result{Ok(v)=>self.observe(v,Instant::now()),Err(e)=>{self.previous=None;self.unavailable(e,String::new())}}
         }
     }
@@ -238,8 +327,8 @@ mod native_playtime {
 
 pub struct Hub{
     playtime:native_playtime::Reader,
-    filter:Filter,sort:Sort,page:usize,selected:usize,query:String,pub editing:bool,pins:BTreeSet<usize>,path:PathBuf,
-    key_prev:[bool;128],search_prev:bool,edit_armed:bool,pub save_error:bool,focus:Focus,keyboard_sel:usize,query_before:String,keyboard_style:KeyboardStyle,cursor:usize,key_shift:bool,key_symbols:bool,key_accents:bool,trigger_prev:Option<[bool;2]>,trigger_available:bool,
+    pub(crate) filter:Filter,pub(crate) sort:Sort,pub(crate) page:usize,pub(crate) selected:usize,pub(crate) query:String,pub editing:bool,pub(crate) pins:BTreeSet<usize>,path:PathBuf,
+    key_prev:[bool;128],search_prev:bool,edit_armed:bool,pub save_error:bool,pub(crate) focus:Focus,pub(crate) keyboard_sel:usize,query_before:String,pub(crate) keyboard_style:KeyboardStyle,cursor:usize,pub(crate) key_shift:bool,pub(crate) key_symbols:bool,pub(crate) key_accents:bool,trigger_prev:Option<[bool;2]>,pub(crate) trigger_available:bool,
 }
 impl Hub{
     pub fn open(path:PathBuf)->Self{
@@ -249,10 +338,10 @@ impl Hub{
     // No disk counters or historical estimates: the active game's own statistic only.
     pub fn init_playtime(&mut self,_dir:&std::path::Path)->std::io::Result<()> {Ok(())}
     pub fn update_playtime(&mut self,_active:bool)->Option<String>{self.playtime.tick()}
-    fn playtime_display(&self)->Option<String>{self.playtime.total.map(|ms|{let m=ms/60_000;format!("{}h {:02}m",m/60,m%60)})}
+    pub(crate) fn playtime_display(&self)->Option<String>{self.playtime.total.map(|ms|{let m=ms/60_000;format!("{}h {:02}m",m/60,m%60)})}
     pub fn leave(&mut self){self.trigger_prev=None;self.trigger_available=false;self.editing=false;self.edit_armed=false;self.search_prev=false;self.focus=Focus::Toolbar(0);self.reset();}
     fn reset(&mut self){self.page=0;self.selected=0;}
-    fn items(&self,p:&Progress,ps:bool)->Vec<usize>{
+    pub(crate) fn items(&self,p:&Progress,ps:bool)->Vec<usize>{
         let q=fold(&self.query);
         let mut ids:Vec<_>=(0..LIST.len()+usize::from(ps)).filter(|&id|{
             let d=done(p,id);let matches=match self.filter{Filter::All=>true,Filter::Done=>d,Filter::Locked=>!d,Filter::Pinned=>self.pins.contains(&id)};
@@ -260,10 +349,10 @@ impl Hub{
         }).collect();
         match self.sort{Sort::Game=>{},Sort::Name=>ids.sort_by_cached_key(|&id|fold(&details(id).0)),Sort::Score=>ids.sort_by_key(|&id|if ps{grade(id) as u32}else{u32::MAX-LIST[id].1})};ids
     }
-    fn pinned(&self,ps:bool)->Vec<usize>{self.pins.iter().copied().filter(|&i|i<LIST.len()||ps).collect()}
-    fn has_pins(&self,ps:bool)->bool{!self.pinned(ps).is_empty()&&self.filter!=Filter::Pinned}
-    fn per_page(&self,ps:bool)->usize{((1015.0-self.row_top(ps))/78.0).floor().max(1.0) as usize}
-    fn row_top(&self,ps:bool)->f32{425.0+(if ps{62.0}else{0.0})+(if self.has_pins(ps){122.0}else{0.0})}
+    pub(crate) fn pinned(&self,ps:bool)->Vec<usize>{self.pins.iter().copied().filter(|&i|i<LIST.len()||ps).collect()}
+    pub(crate) fn has_pins(&self,ps:bool)->bool{!self.pinned(ps).is_empty()&&self.filter!=Filter::Pinned}
+    pub(crate) fn per_page(&self,ps:bool)->usize{((1015.0-self.row_top(ps))/78.0).floor().max(1.0) as usize}
+    pub(crate) fn row_top(&self,ps:bool)->f32{425.0+(if ps{62.0}else{0.0})+(if self.has_pins(ps){122.0}else{0.0})}
     fn pages(&self,p:&Progress,ps:bool)->usize{self.items(p,ps).len().div_ceil(self.per_page(ps)).max(1)}
     fn clamp(&mut self,p:&Progress,ps:bool){let n=self.items(p,ps).len();let per=self.per_page(ps);self.page=self.page.min(n.div_ceil(per).max(1)-1);self.selected=self.selected.min(n.saturating_sub(self.page*per).min(per).saturating_sub(1));if matches!(self.focus,Focus::Pinned(_))&&!self.has_pins(ps){self.focus=Focus::Rows;}}
     fn toggle(&mut self,id:usize){if !self.pins.remove(&id){self.pins.insert(id);}let txt=self.pins.iter().map(|i|format!("{}\n",i+1)).collect::<String>();let tmp=self.path.with_extension("tmp");self.save_error=std::fs::write(&tmp,txt).and_then(|_|std::fs::rename(&tmp,&self.path)).is_err();}
@@ -273,10 +362,10 @@ impl Hub{
         let style=if prefs.effective_interface()!=3{KeyboardStyle::Xbox}else if prefs.effective_notification()==3{KeyboardStyle::Ps4}else{KeyboardStyle::Ps5};
         if self.keyboard_style!=style{self.keyboard_style=style;self.keyboard_sel=0;}
     }
-    fn slots(&self)->Vec<KeySlot>{keyboard_slots(self.keyboard_style,self.key_symbols,self.key_accents)}
+    pub(crate) fn slots(&self)->Vec<KeySlot>{keyboard_slots(self.keyboard_style,self.key_symbols,self.key_accents)}
     fn start_search(&mut self){self.trigger_prev=None;self.trigger_available=false;self.focus=Focus::Toolbar(4);self.query_before=self.query.clone();self.cursor=self.query.chars().count();self.editing=true;self.key_shift=false;self.key_symbols=false;self.key_accents=false;self.keyboard_sel=self.slots().iter().position(|s|s.key==Key::Char('q')).unwrap_or(0);self.edit_armed=false;}
     fn end_search(&mut self,cancel:bool){if cancel{self.query=self.query_before.clone();}self.editing=false;self.edit_armed=false;self.reset();self.focus=Focus::Toolbar(4);}
-    fn cursor_byte(&self)->usize{self.query.char_indices().nth(self.cursor).map(|(i,_)|i).unwrap_or(self.query.len())}
+    pub(crate) fn cursor_byte(&self)->usize{self.query.char_indices().nth(self.cursor).map(|(i,_)|i).unwrap_or(self.query.len())}
     fn insert_text(&mut self,text:&str){for c in text.chars(){if self.query.chars().count()>=80{break;}let at=self.cursor_byte();self.query.insert(at,c);self.cursor+=1;}}
     fn delete_before(&mut self){if self.cursor>0{self.cursor-=1;let at=self.cursor_byte();if at<self.query.len(){self.query.remove(at);}}}
     fn move_cursor(&mut self,right:bool){self.cursor=if right{(self.cursor+1).min(self.query.chars().count())}else{self.cursor.saturating_sub(1)};}
@@ -365,6 +454,7 @@ impl Hub{
 // The compact drawer is the single source of truth for all interface colors.
 struct Palette{panel:Color,line:Color,muted:Color,text:Color,accent:Color,accent_text:Color,locked:Color,track:Color,icon_radius:f32}
 impl Palette{fn new(t:&Panel)->Self{Self{panel:t.tab,line:t.divider,muted:t.muted,text:t.text,accent:t.accent,accent_text:t.accent_text,locked:t.locked_icon,track:t.track,icon_radius:t.icon_radius}}}
+#[cfg(windows)]
 fn paint_background(c:&mut Canvas,t:&Panel){
     let pack=|v:Color|(u32::from(v.r)<<16)|(u32::from(v.g)<<8)|u32::from(v.b);
     if t.background.from==t.background.to{let v=t.background.from;c.px().fill(pack(v));c.mask.fill(v.a);return;}
@@ -378,6 +468,7 @@ const ICON_MASKS:&[u8;129024]=include_bytes!("dashboard-icons.bin");
 const TROPHY:usize=0;const CLOCK:usize=1;const PIN:usize=2;const CHECK:usize=3;const LOCK:usize=4;const SEARCH:usize=5;
 // The sidebar and Hub share the exact same original trophy stroke mask.
 // Keep the fill layer out of the sidebar; the underlying background is untouched.
+#[cfg(windows)]
 pub(super) fn sidebar_trophy(c:&mut Canvas,cx:f32,cy:f32,r:f32,col:Color){
     let sz=r*1.24; if sz<=0.0{return;}
     let x=cx-sz*0.5;let y=cy-sz*0.5;
@@ -391,7 +482,9 @@ pub(super) fn sidebar_trophy(c:&mut Canvas,cx:f32,cy:f32,r:f32,col:Color){
     });
 }
 fn tier_color(g:usize)->Color{super::trophy_color(g)}
+#[cfg(windows)]
 struct Paint{c:Canvas,g:Geometry,p:Palette,body:Font,strong:Font}
+#[cfg(windows)]
 impl Paint{
     fn rect(&mut self,x:f32,y:f32,w:f32,h:f32,r:f32,col:Color){let g=self.g;self.c.rrect(g.x+x*g.s,g.y+y*g.s,w*g.s,h*g.s,r*g.s,col);}
     fn text(&mut self,t:&str,x:f32,y:f32,w:f32,h:f32,size:f32,col:Color,bold:bool,flags:u32){let g=self.g;self.c.text(t,g.x+x*g.s,g.y+y*g.s,w*g.s,h*g.s,size*g.s,if bold{&self.strong}else{&self.body},col,LINE|flags);}
@@ -427,6 +520,7 @@ impl Paint{
 }
 
 pub fn sidebar_hit(x:f32,y:f32)->bool{(124.0..330.0).contains(&x)&&(149.0..179.0).contains(&y)}
+#[cfg(windows)]
 pub fn sidebar_button(c:&mut Canvas,s:f32,ps:bool,controller:bool,theme:&Theme){
     let t=&theme.panel;let f=&theme.fonts;
     c.rrect(124.0*s,150.0*s,204.0*s,26.0*s,4.0*s,t.tab);
@@ -435,14 +529,17 @@ pub fn sidebar_button(c:&mut Canvas,s:f32,ps:bool,controller:bool,theme:&Theme){
 
 
 // Align the first navigation prompt with the dashboard content grid, independent of drawer side.
-fn nav_scale_for(g:Geometry,s:f32)->f32{s.min(g.w as f32/PANEL_W).min(g.h as f32/40.0).max(0.01)}
-fn nav_offset(g:Geometry,s:f32)->f32{(g.x+LEFT*g.s)/s-16.0}
+pub(crate) fn nav_scale_for(g:Geometry,s:f32)->f32{s.min(g.w as f32/PANEL_W).min(g.h as f32/40.0).max(0.01)}
+pub(crate) fn nav_offset(g:Geometry,s:f32)->f32{(g.x+LEFT*g.s)/s-16.0}
 pub fn nav_hit(g:Geometry,s:f32,p:&crate::settings::Preferences,controller:bool,x:f32,y:f32)->Option<super::NavTarget>{
     let s=nav_scale_for(g,s);super::nav_target(p,controller,x/s-nav_offset(g,s),y/s)
 }
 
+#[cfg(windows)]
 pub struct PanelFrame{pub canvas:Canvas,pub x:i32,pub y:i32,pub alpha:u8,pub hub:bool}
+#[cfg(windows)]
 pub struct Motion{from:PanelFrame,pub to:PanelFrame,right:bool,start:std::time::Instant,last:std::time::Instant}
+#[cfg(windows)]
 impl Motion{
     const DURATION:f32=0.340;
     pub fn compatible(from:&PanelFrame,to:&PanelFrame,right:bool)->bool{
@@ -486,6 +583,7 @@ fn blend_panel(n:u32,w:u32,alpha:u32,mix:u32)->u32{
     ch(24)|ch(16)|ch(8)|ch(0)
 }
 
+#[cfg(windows)]
 fn focus_outline(a:&mut Paint,x:f32,y:f32,w:f32,h:f32,col:Color){let g=a.g;a.c.outline(g.x+x*g.s,g.y+y*g.s,w*g.s,h*g.s,(2.*g.s).max(1.),col);}
 fn key_mix(a:Color,b:Color,weight:u8)->Color{
     let mix=|x:u8,y:u8|((u32::from(x)*(255-u32::from(weight))+u32::from(y)*u32::from(weight)+127)/255) as u8;
@@ -555,7 +653,7 @@ fn key_luminance(c:Color)->f32{
     0.2126*linear(c.r)+0.7152*linear(c.g)+0.0722*linear(c.b)
 }
 fn key_contrast(a:Color,b:Color)->f32{let (x,y)=(key_luminance(a),key_luminance(b));(x.max(y)+0.05)/(x.min(y)+0.05)}
-fn key_readable(bg:Color,preferred:Color)->Color{
+pub(crate) fn key_readable(bg:Color,preferred:Color)->Color{
     if key_contrast(bg,preferred)>=4.5{return preferred.opaque();}
     let light=Color{r:249,g:248,b:250,a:255};let dark=Color{r:18,g:17,b:20,a:255};
     if key_contrast(bg,light)>=key_contrast(bg,dark){light}else{dark}
@@ -564,8 +662,8 @@ fn key_neutral(c:Color,amount:u8)->Color{
     let v=((u32::from(c.r)*54+u32::from(c.g)*183+u32::from(c.b)*19+128)/256) as u8;
     key_mix(c,Color{r:v,g:v,b:v,a:255},amount)
 }
-struct KeyboardPalette{surface:Color,key:Color,action:Color,field:Color,edge:Color,fg:Color,muted:Color,focus:Color,focus_fill:Color}
-fn keyboard_palette(t:&Panel)->KeyboardPalette{
+pub(crate) struct KeyboardPalette{pub(crate) surface:Color,pub(crate) key:Color,pub(crate) action:Color,pub(crate) field:Color,pub(crate) edge:Color,pub(crate) fg:Color,pub(crate) muted:Color,pub(crate) focus:Color,pub(crate) focus_fill:Color}
+pub(crate) fn keyboard_palette(t:&Panel)->KeyboardPalette{
     let base=key_neutral(key_mix(t.background.from,t.background.to,128),100);
     let ink=key_readable(base,t.text);
     let surface=key_mix(base,ink,3);
@@ -582,12 +680,12 @@ fn keyboard_palette(t:&Panel)->KeyboardPalette{
     KeyboardPalette{surface,key,action,field,edge,fg,muted,focus,focus_fill}
 }
 // Subtle controller focus: action keys lift slightly; letters retain the theme accent.
-fn keyboard_key_fill(p:&KeyboardPalette,special:bool,selected:bool,active:bool)->Color{
+pub(crate) fn keyboard_key_fill(p:&KeyboardPalette,special:bool,selected:bool,active:bool)->Color{
     let normal=if special{p.action}else{p.key};
     if selected{if special{key_mix(normal,p.fg,45)}else{p.focus_fill}}
     else if active{key_mix(normal,p.focus_fill,110)}else{normal}
 }
-fn keyboard_focus_edge(p:&KeyboardPalette,fill:Color)->Color{
+pub(crate) fn keyboard_focus_edge(p:&KeyboardPalette,fill:Color)->Color{
     if key_contrast(fill,p.focus)>=3.0{p.focus}else{key_readable(fill,p.fg)}
 }
 // Preserve the original Figma silhouettes and internal glyph contrast. Do NOT
@@ -619,16 +717,18 @@ fn key_prompt_adaptive(label:&str,background:Color)->Option<&'static Icon>{
         assert_eq!(px.len(),48*48);Icon{w:48,h:48,px}
     }))[index])
 }
+#[cfg(windows)]
 fn key_badge(a:&mut Paint,label:&str,x:f32,y:f32,w:f32,h:f32,bg:Color,fg:Color){
     if let Some(icon)=key_prompt_adaptive(label,bg){
         let g=a.g;let sz=w.min(h+6.);let left=x+(w-sz)/2.;let top=y+(h-sz)/2.;
         a.c.image(icon,g.x+left*g.s,g.y+top*g.s,sz*g.s,0.,None);
     }else{a.rect(x,y,w,h,4.,bg);a.text(label,x,y,w,h,11.,fg,true,DT_CENTER);}
 }
-fn footer_buttons(style:KeyboardStyle)->(&'static str,&'static str){if style.ps_buttons(){("✕","○")}else{("A","B")}}
-fn action_badge(key:Key,style:KeyboardStyle)->Option<&'static str>{let ps=style.ps_buttons();match key{
+pub(crate) fn footer_buttons(style:KeyboardStyle)->(&'static str,&'static str){if style.ps_buttons(){("✕","○")}else{("A","B")}}
+pub(crate) fn action_badge(key:Key,style:KeyboardStyle)->Option<&'static str>{let ps=style.ps_buttons();match key{
     Key::CursorLeft=>Some(if ps{"L1"}else{"LB"}),Key::CursorRight=>Some(if ps{"R1"}else{"RB"}),
     Key::Shift=>Some(if ps{"L3"}else{"LS"}),Key::Delete=>Some(if ps{"□"}else{"X"}),Key::Space=>Some(if ps{"△"}else{"Y"}),Key::Done=>Some(if ps{"OPTIONS"}else{"MENU"}),_=>None}}
+#[cfg(windows)]
 fn draw_keyboard(a:&mut Paint,hub:&Hub,t:&Panel,ps:bool){
     let g=a.g;let (w,h)=(a.c.w as f32,a.c.h as f32);a.c.rrect(0.,0.,w,h,0.,Color{r:0,g:0,b:0,a:145});
     let style=hub.keyboard_style;let f=keyboard_frame(style);let (x,y,kw,kh,r)=(f.x,f.y,f.w,f.h,f.r);
@@ -681,6 +781,7 @@ fn draw_keyboard(a:&mut Paint,hub:&Hub,t:&Panel,ps:bool){
     a.text(tr("Cancel","Cancelar"),fx+174.,fy,96.,22.,13.,palette.muted,false,0);
 }
 
+#[cfg(windows)]
 pub fn render(hub:&Hub,p:&Progress,icons:&[Option<Icon>],ps:bool,g:Geometry,_can_type:bool,prefs:&crate::settings::Preferences,controller_hint:bool,theme:&Theme,nav_scale:f32)->Option<Canvas>{
     if g.s<0.3{return None;}
     let t=&theme.panel;let pal=Palette::new(t);let mut c=Canvas::new(g.w,g.h)?;
@@ -738,6 +839,7 @@ pub fn render(hub:&Hub,p:&Progress,icons:&[Option<Icon>],ps:bool,g:Geometry,_can
 
 #[cfg(test)]mod tests{
  use super::*;
+ use crate::theme::Theme;
  #[test]fn playtime_hidden_until_verified(){
     let mut h=Hub::open(std::env::temp_dir().join("meritline-hub-no-write-test"));
     assert_eq!(h.playtime_display(),None);

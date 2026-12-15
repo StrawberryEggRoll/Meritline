@@ -4,7 +4,7 @@ version = "1.4.0"
 edition = "2021"
 authors = ["IamDopamine", "SumoNoir"]
 license = "MIT"
-description = "Meritline achievement overlay for Windows"
+description = "Meritline achievement overlay for Windows and Linux (PengVIn)"
 repository = "https://github.com/iamdopamine/Meritline"
 
 [lib]

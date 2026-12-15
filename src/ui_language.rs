@@ -10,6 +10,7 @@ fn parse_ini(s:&str)->Option<String> {
         if value.is_empty(){None}else{Some(value.to_owned())}
     }).last()
 }
+#[cfg(windows)]
 fn system_ui()->Locale {
     // Windows UI language, only when the user explicitly chooses LARP's auto mode.
     let id=unsafe { crate::win::GetUserDefaultUILanguage() };
@@ -18,6 +19,19 @@ fn system_ui()->Locale {
         0x07=>Locale::De,0x0a=>Locale::Es,0x0c=>Locale::Fr,0x15=>Locale::Pl,
         0x16=>Locale::Pt,0x1f=>Locale::Tr,_=>Locale::En,
     }
+}
+#[cfg(not(windows))]
+fn system_ui()->Locale {
+    for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(val) = std::env::var(var) {
+            let tag = val.split('.').next().unwrap_or(&val).replace('_', "-");
+            let l = locale::from_tag(&tag);
+            if l != Locale::Unknown {
+                return l;
+            }
+        }
+    }
+    Locale::En
 }
 fn resolved(s:&str)->Locale {
     if s.eq_ignore_ascii_case("auto"){return system_ui();}

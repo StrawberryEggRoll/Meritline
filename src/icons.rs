@@ -1,6 +1,8 @@
-//! Achievement icons: built into the DLL (the repo's icons/N.png), each one replaceable by a
-//! file N.png in the data folder's icons. Decoded with WIC (PNG, JPEG, WebP, BMP...) to straight BGRA.
+//! Achievement icons: built into the library (the repo's icons/N.png), each one replaceable by a
+//! file N.png in the data folder's icons. Decoded with WIC on Windows, or PengVIn's
+//! `Overlay::image_load_memory` on Linux.
 use crate::data::LIST;
+#[cfg(windows)]
 use std::ffi::c_void;
 
 pub struct Icon {
@@ -9,6 +11,9 @@ pub struct Icon {
     pub px: Vec<[u8; 4]>, // b, g, r, a (straight)
 }
 
+#[cfg(windows)]
+mod wic {
+use super::*;
 #[repr(C)]
 struct Guid(u32, u16, u16, [u8; 8]);
 const CLSID_WIC_FACTORY: Guid = Guid(0xcacaf262, 0x9370, 0x4615, [0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a]);
@@ -91,6 +96,7 @@ unsafe fn decode(factory: *mut c_void, dec: *mut c_void) -> Option<Icon> {
     release(dec);
     out
 }
+}
 
 /// Which id (0-based) a file name stands for, if any.
 pub fn id_of(file_name: &str) -> Option<usize> {
@@ -99,7 +105,9 @@ pub fn id_of(file_name: &str) -> Option<usize> {
     (1..=LIST.len()).contains(&n).then(|| n - 1)
 }
 
+#[cfg(windows)]
 pub fn load_all(dir: &std::path::Path) -> Vec<Option<Icon>> {
+    use wic::*;
     let mut icons: Vec<Option<Icon>> = (0..LIST.len()).map(|_| None).collect();
     unsafe {
         CoInitializeEx(std::ptr::null_mut(), 0x2);
@@ -125,6 +133,29 @@ pub fn load_all(dir: &std::path::Path) -> Vec<Option<Icon>> {
     icons
 }
 
+#[cfg(not(windows))]
+pub fn load_raw_all(dir: &std::path::Path) -> Vec<std::borrow::Cow<'static, [u8]>> {
+    let mut out: Vec<Option<Vec<u8>>> = (0..LIST.len()).map(|_| None).collect();
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if let Some(id) = id_of(&e.file_name().to_string_lossy()) {
+            if out[id].is_none() {
+                if let Ok(bytes) = std::fs::read(e.path()) {
+                    if !bytes.is_empty() && bytes.len() <= 16 * 1024 * 1024 {
+                        out[id] = Some(bytes);
+                    }
+                }
+            }
+        }
+    }
+    out.into_iter()
+        .enumerate()
+        .map(|(id, custom)| match custom {
+            Some(bytes) => std::borrow::Cow::Owned(bytes),
+            None => std::borrow::Cow::Borrowed(crate::embedded::ICONS[id]),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -138,6 +169,7 @@ mod tests {
         assert_eq!(id_of("notes.txt"), None);
     }
 
+    #[cfg(windows)]
     #[test]
     fn every_built_in_icon_decodes() {
         let icons = super::load_all(std::path::Path::new("no such folder"));
@@ -149,7 +181,9 @@ mod tests {
 }
 
 /// Decode one locally exported notification frame on the UI thread.
+#[cfg(windows)]
 pub fn load_preview_frame(path:&std::path::Path)->Option<Icon>{
+    use wic::*;
     unsafe {
         let mut factory=std::ptr::null_mut();
         if CoCreateInstance(&CLSID_WIC_FACTORY,std::ptr::null_mut(),1,&IID_WIC_FACTORY,&mut factory)<0{return None;}
