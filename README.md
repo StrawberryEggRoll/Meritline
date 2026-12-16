@@ -1,46 +1,62 @@
+<div align="center">
+
 # Meritline
 
 **Every achievement matters.**
 
-[![Download Meritline](https://img.shields.io/badge/Download-Meritline-107C10?style=for-the-badge&logo=github)](https://github.com/iamdopamine/Meritline/releases)
-[![Releases](https://img.shields.io/badge/View-Releases-24292e?style=for-the-badge&logo=github)](https://github.com/iamdopamine/Meritline/releases)
-[![Rust](https://img.shields.io/badge/Built%20with-Rust-orange?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
-[![Follow on X](https://img.shields.io/badge/Follow-@IamDopamine__-000000?style=for-the-badge&logo=x&logoColor=white)](https://x.com/IamDopamine_)
-[![Join our Fluxer](https://img.shields.io/badge/Join%20our%20Community-Fluxer-5865F2?style=for-the-badge)](https://fluxer.gg/l3UV92ZY)
+A native, console-inspired achievement experience for compatible GTA VI PC runtimes.
 
-A native, lightweight achievement overlay for unofficial GTA VI PC runtimes, designed to restore the console achievement experience on PC.
+[![Download](https://img.shields.io/badge/Download-Meritline-107C10?style=for-the-badge&logo=github)](https://github.com/iamdopamine/Meritline/releases)
+[![Community](https://img.shields.io/badge/Join_our_community-Fluxer-5865F2?style=for-the-badge)](https://fluxer.gg/rHJRWvaw)
+[![Rust](https://img.shields.io/badge/Built_with-Rust-orange?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
+[![Follow on X](https://img.shields.io/badge/Follow_on-X-000000?style=for-the-badge&logo=x)](https://x.com/IamDopamine_)
 
-Meritline brings real-time achievement tracking, a dedicated Achievement Hub, native playtime statistics, controller navigation, unlock notifications, automatic localization and customizable themes into a standalone plugin. Browse your achievements while the game continues running in the background, without opening its pause menu.
+**54 achievements · 1,000 Gamerscore · 14 languages**
 
-No external launcher. No ScriptHook VI dependency. No separate overlay installation. Just play.
+[What's new](#whats-new-in-v150) · [Installation](#installation) · [Features](#features) · [Build from source](#building-from-source) · [Community](#community)
+
+</div>
+
+Meritline brings real-time achievement tracking, console-inspired notifications, native playtime and dedicated achievement interfaces into a standalone plugin. Browse the original live overlay or open the new Achievement Hub directly from the game's pause menu on verified compatible builds.
+
+**One DLL. No external launcher. No ScriptHook VI dependency.**
 
 <img width="1795" height="977" alt="Meritline achievement overlay" src="https://github.com/user-attachments/assets/0ca5d315-21ca-4d1d-8d34-9c23209ff131" />
-<p align="center"><p align="center">
-  <a href="https://youtu.be/pers58C8nOQ">
-    <img src=".github\showcase.png" width="1795" alt="Watch Meritline Showcase">
+<p align="center">
+  <a href="https://youtu.be/UnJ4ZSbAi5M">
+    <img src=".github/showcase.png" width="1795" alt="Watch Meritline Showcase">
   </a>
 </p>
 
 ---
 
-## What's New in v1.4.0
+## Built with the community
 
-A dedicated space for your achievements, with more ways to explore your progress and a native view of your time in the game.
+Help shape the future of Meritline. Join our Fluxer community to follow development, discover upcoming features, share suggestions, report bugs and connect with players, testers and contributors.
 
-- **Achievement Hub:** an expanded, centered achievement interface with Xbox-style achievements and PlayStation-style trophies, progress summaries and seamless navigation from the sidebar.
-- **Search, filters and sorting:** find achievements by text, browse all, unlocked, locked or pinned entries, and sort by game order, name or Gamerscore/trophy type.
-- **Pinned achievements:** keep the achievements you are working toward within easy reach. Pins are saved locally.
-- **Native console-style keyboards:** dedicated Xbox and PlayStation layouts with controller navigation, cursor movement, uppercase letters, symbols and accented characters. Physical keyboard input is also supported.
-- **Native playtime:** read the game's accumulated playtime directly on verified game builds, including time played before installing Meritline. The statistic is sampled every five seconds, without relying on ScriptHook VI or estimating playtime from sessions.
-- **Adaptive playtime visibility:** the playtime section is hidden when the game statistic cannot be validated. Improved validation handles differences between total and individual character times.
-- **Refined interface:** shared outline trophy icons, three-tab navigation and an animated transition between the sidebar and Hub.
-- **Responsive notifications:** improved positioning of console-style notifications relative to the game window, including 4K displays. Choose automatic placement or one of six manual positions.
+[![Join Fluxer](https://img.shields.io/badge/Join_the_community-Fluxer-5865F2?style=for-the-badge)](https://fluxer.gg/rHJRWvaw)
 
-All four notification styles, console notification sounds, themes, controller settings and existing achievement progress are retained. Meritline is still distributed as a single `Achievements.dll`.
+## What's New in v1.5.0
 
-See [Releases](https://github.com/iamdopamine/Meritline/releases) for available precompiled builds and previous release notes.
+### A new home for your achievements
+
+- **Native Pause Hub:** a dedicated full-screen achievement interface accessible from the game's pause menu on verified compatible builds, with custom trophy artwork.
+- **Console-inspired presentation:** Xbox Gamerscore or PlayStation trophy counters, localized categories and platform-specific button prompts.
+- **Built-in updater:** GitHub stable-release checks, update notifications, integrity verification and installation designed to take place after the game closes.
+- **About:** community QR code, contributor credits and manual update checks.
+- **Refined navigation:** selection audio, improved focus recovery and persistent pause-menu entry across repeated openings.
+- **Existing experience preserved:** original sidebar, expanded Hub, search, filters, pins, keyboards, native playtime and all four notification styles.
+
+The updater's real-world download and installation flow still requires validation with published release assets. Extended native pause lifecycle and memory testing is also pending.
+
+[Release notes](docs/RELEASE-1.5.0.md) · [Available downloads](https://github.com/iamdopamine/Meritline/releases)
 
 ## Features
+
+### Native Pause Hub
+
+Open the game's pause menu and select the dedicated Achievements entry on supported builds. Browse achievement progress in a full-screen interface and use the displayed Back prompt to return to the pause menu. The original live overlay and expanded Hub remain independently available.
+
 
 ### Native Achievement Tracking
 
@@ -127,9 +143,9 @@ Meritline automatically switches between keyboard and controller button prompts 
 
 ### Live Overlay and Input Isolation
 
-Opening Meritline does not trigger the game's pause menu. On supported runtimes, the overlay isolates game input while the panel is open, so you can browse achievements and settings without moving your character or navigating the game's own menus. The game continues running in real time, and controls are released when the panel closes.
+Opening the original live overlay does not trigger the game's pause menu. On supported runtimes, the overlay isolates game input while the panel is open, so you can browse achievements and settings without moving your character or navigating the game's own menus. The game continues running in real time, and controls are released when the panel closes.
 
-Input isolation is adaptive and only activates on verified runtime input paths. Some runtime builds or controller configurations may still allow input to reach the game. Meritline does not pause or resume the game on your behalf. If input isolation is incomplete on your setup, please report your runtime version and `achievements.log`.
+Input isolation is adaptive and only activates on verified runtime input paths. Some runtime builds or controller configurations may still allow input to reach the game. The original live overlay does not pause or resume the game on your behalf. If input isolation is incomplete on your setup, please report your runtime version and `achievements.log`.
 
 ## Localization
 
@@ -152,7 +168,7 @@ Meritline follows the language saved by the game, not the Windows language or th
 | Japanese | Included | Included |
 | Turkish | Included | Included |
 
-The existing achievement and interface catalogs are retained in v1.4.0. Some newly introduced Hub and keyboard labels may use an English fallback where translations are unavailable.
+The existing achievement and interface catalogs are retained in v1.5.0. Some newly introduced Hub and keyboard labels may use an English fallback where translations are unavailable.
 
 To change the overlay language, select your preferred language in the game's settings and apply the changes. Meritline periodically checks the saved game profile. If the game has not saved the preference, restart the game. English is used until a supported language is detected.
 
@@ -196,7 +212,6 @@ The source code is publicly available for transparency, community contributions,
 - [Visual Studio C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the **Desktop development with C++** workload and Windows SDK.
 - [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
 - Internet access for build downloads unless already available locally.
-- Authorized, compatible notification renderer HTML inputs (see below).
 
 ### Clone the Repository
 
@@ -219,13 +234,7 @@ rustup target add x86_64-pc-windows-msvc
 
 All six notification WAV files are included in `assets/audio/`. The build validates and embeds them automatically. No separate audio setup is required.
 
-Create the local renderer directory:
-
-```powershell
-New-Item -ItemType Directory -Force private-assets/web | Out-Null
-```
-
-Place authorized, Meritline-compatible `playstation-renderer.html` and `xbox-renderer.html` in `private-assets/web/`. These HTML inputs are not included in the public repository. They must implement the `meritlinePlay`, `meritlineClear` and Xbox positioning interfaces used by `renderer/web/host.html`.
+The compatible notification renderer HTML inputs are included in `private-assets/web/`. No separate renderer setup is required for the included inputs.
 
 ```text
 Meritline/
@@ -246,7 +255,7 @@ Meritline/
     xbox-renderer.html
 ```
 
-The native Hub and keyboard resources are included in the source tree. The two console renderer HTML inputs still need to be supplied separately for a complete build. Users of a precompiled DLL do not need these files.
+The native Hub and keyboard resources are included in the source tree. The two console renderer HTML inputs are included in the repository. Users of a precompiled DLL do not need these files.
 
 ### Compile
 
@@ -256,7 +265,7 @@ From the repository root, run:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Build.ps1
 ```
 
-The build script automatically downloads the pinned WebView2 SDK (1.0.2849.39) if needed, compiles the separate C++ notification host, embeds the host and all six notification sounds into the Rust library, runs the automated tests and builds the release DLL.
+The build script automatically downloads the pinned WebView2 SDK (1.0.2849.39) if needed, compiles the separate C++ notification host and bundled MinHook source, embeds the host and all six notification sounds into the Rust library, runs the automated tests and builds the release DLL.
 
 Once compilation completes successfully, the DLL will be available at:
 
@@ -284,7 +293,7 @@ The build script runs the tests automatically. After running it to generate the 
 cargo test --locked --target x86_64-pc-windows-msvc --lib
 ```
 
-The v1.4.0 build passed **84 automated tests**, with no failures. Coverage includes achievement storage, localization, interface layout, Hub filters and search, console keyboards, native playtime validation, responsive notification geometry, audio processing and simulated PlayStation USB/Bluetooth reports. Automated tests do not replace in-game or physical-controller compatibility testing.
+The integrated v1.5.0 build passed **106 automated tests** before the final persistent pause-entry fix, which was subsequently tested in game. Coverage includes achievement storage, localization, interface layout, Hub filters and search, console keyboards, native playtime validation, responsive notification geometry, audio processing and simulated PlayStation USB/Bluetooth reports. Automated tests do not replace in-game or physical-controller compatibility testing.
 
 ### Source Code Transparency
 
@@ -361,7 +370,7 @@ When switching between compatible runtime builds, preserve your existing saves a
 
 ## Themes
 
-A theme sets the colors, gradients, fonts and corner radii of the native interface and the original Meritline unlock notification. The Achievement Hub follows the native theme palette. The console notification styles use their own visual layouts.
+A theme sets the colors, gradients, fonts and corner radii of the native interface and the original Meritline unlock notification. The original expanded Achievement Hub follows the native theme palette; the native Pause Hub uses its own game-inspired appearance. The console notification styles use their own visual layouts.
 
 Each theme is a plain-text `.ini` file, so you can share a theme as one file.
 
@@ -442,7 +451,7 @@ Meritline is designed for compatible Windows x64 runtimes with native plugin-loa
 - Native Windows HID input for DualSense and DualSense Edge digital overlay navigation, with experimental DualShock 4 and DS4Windows support. USB is recommended; Bluetooth and virtual controller configurations need further testing.
 - Wine/Proton font fallback improvements; native PlayStation HID support and input isolation under Wine/Proton require further validation.
 - Adaptive input isolation checks the host and supported input paths before installing hooks. Game input may still reach the game on unsupported or partially supported configurations.
-- The overlay does not send automatic pause or resume commands.
+- The original live overlay does not send automatic pause or resume commands.
 
 The plugin includes compatibility checks intended to prevent unsupported hooks and playtime reads. Future runtime and game updates may require additional compatibility changes.
 
@@ -460,9 +469,15 @@ Detailed performance benchmarks are pending. Meritline does not change graphics 
 
 ## Privacy
 
-Achievement progress, pins and preferences are stored locally. Meritline does not require an external account or cloud service and does not synchronize achievements with Xbox Live or PlayStation Network. The source code is available for independent security review.
+Achievement progress, pins and preferences are stored locally. Meritline does not require an external account or cloud service and does not synchronize achievements with Xbox Live or PlayStation Network. Update checks contact GitHub for release information. The source code is available for independent security review.
 
 ## Roadmap
+
+- [x] Native pause-menu integration on verified builds
+- [x] Integrated GitHub update checks and About page
+- [x] Community QR code and contributor credits
+- [ ] End-to-end published-release update validation
+- [ ] Extended native pause lifecycle and memory testing
 
 - [x] Native achievement tracking and persistent offline progress
 - [x] Previous achievement recovery
@@ -485,9 +500,9 @@ Achievement progress, pins and preferences are stored locally. Meritline does no
 - [x] Historical and live native playtime on verified game builds
 - [x] Responsive notification placement and 4K validation
 - [ ] Wider input isolation compatibility across runtime builds
-- [ ] Physical DualShock 4 and DS4Windows compatibility validation
+- [x] Physical DualShock 4 and DS4Windows compatibility validation
 - [ ] Extended Bluetooth and Wine/Proton controller validation
-- [ ] Full language mapping and new Hub translation validation
+- [x] Full language mapping and new Hub translation validation
 - [ ] Additional runtime and native playtime compatibility testing
 - [ ] Detailed performance benchmarks
 
@@ -499,15 +514,23 @@ Achievements and trophies are tracked locally and do not grant official Xbox Gam
 
 ## Community
 
-Join our Fluxer community to share feedback, report bugs, discuss new features and follow Meritline's development.
+**Built for players. Shaped by the community.**
 
-[Join our Fluxer community](https://fluxer.gg/l3UV92ZY)
+Our Fluxer server is the place to discuss Meritline and future projects, share feedback, follow development previews and help test new features. You can also join from the About tab in the native Pause Hub.
+
+[![Join our community](https://img.shields.io/badge/Join_our_community-Fluxer-5865F2?style=for-the-badge)](https://fluxer.gg/rHJRWvaw)
+
+### Credits
+
+Thank you to SardineCat, Stebulous, anth_iv, Zote1181, jiggs and Kuro, and everyone who contributes feedback, testing and development.
 
 Special thanks to SardineCat for testing v1.4.0 and reporting notification positioning and native playtime compatibility issues.
 
 ## Support the Project
 
 If you enjoy Meritline, consider leaving a star on GitHub. Bug reports, feedback and contributions are welcome through [Issues](https://github.com/iamdopamine/Meritline/issues) and [Pull Requests](https://github.com/iamdopamine/Meritline/pulls).
+
+[![Star Meritline](https://img.shields.io/github/stars/iamdopamine/Meritline?style=for-the-badge&logo=github&label=Star%20Meritline)](https://github.com/iamdopamine/Meritline)
 
 ---
 
