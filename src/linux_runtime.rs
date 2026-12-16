@@ -1137,7 +1137,9 @@ impl AppState {
         if !self.list_open {
             return false;
         }
-        self.controller_hint = false;
+        if buttons != 0 || wheel != 0 {
+            self.controller_hint = false;
+        }
         let (cw, ch) = self.last_screen;
         if buttons & 1 != 0 {
             if let Some(s) = SESSION.get().filter(|s| s.has_v25()) {
@@ -2248,5 +2250,25 @@ mod tests {
         // Now a fresh RB press switches to Settings (tab 2 -> settings_open = true? Wait: Next from 0 is 1 (Hub)).
         app.on_gamepad(0, true, rb_only);
         assert!(app.hub_open);
+    }
+
+    #[test]
+    fn passive_mouse_motion_does_not_clear_controller_hint() {
+        let mut app = test_app();
+        let open_chord = Pad {
+            buttons: crate::pengvin_abi::PAD_LEFT_STICK | crate::pengvin_abi::PAD_Y,
+            ..Pad::default()
+        };
+        app.on_gamepad(0, true, open_chord);
+        assert!(app.list_open);
+        assert!(app.controller_hint);
+
+        // Passive mouse movement (no button click, no wheel) must keep controller_hint = true.
+        assert!(app.on_mouse(0, 12, -8, 0));
+        assert!(app.controller_hint);
+
+        // An actual mouse wheel or click switches back to keyboard/mouse hints.
+        assert!(app.on_mouse(0, 0, 0, 1));
+        assert!(!app.controller_hint);
     }
 }
