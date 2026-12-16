@@ -28,6 +28,56 @@ fn report_counts(){
     log(&format!("input lock: blocked calls key={key} raw={raw} xinput={pad} messages={msg} sdl_button={button} sdl_axis={axis}; unfiltered_raw_hid={hid}"));
 }
 static GAME:AtomicUsize=AtomicUsize::new(0);
+// R35: host-only physical confirm interception. The overlay reads its
+// own unmodified input, and the other host controls remain untouched.
+static NATIVE_WINDOW:AtomicUsize=AtomicUsize::new(0);
+static NATIVE_ARMED:AtomicBool=AtomicBool::new(false);
+static NATIVE_OVERLAY:AtomicBool=AtomicBool::new(false);
+static CONFIRM_EDGES:AtomicUsize=AtomicUsize::new(0);
+static CONFIRM_PADS:[AtomicUsize;4]=[AtomicUsize::new(0),AtomicUsize::new(0),AtomicUsize::new(0),AtomicUsize::new(0)];
+static CONFIRM_SDL:AtomicUsize=AtomicUsize::new(0);
+static CONFIRM_SDL_OWNER:AtomicUsize=AtomicUsize::new(0);
+pub(super) fn native_context(window:HANDLE,armed:bool,overlay:bool){
+    NATIVE_WINDOW.store(window as usize,Ordering::Release);
+    NATIVE_ARMED.store(armed&&installed(),Ordering::Release);
+    NATIVE_OVERLAY.store(overlay&&installed(),Ordering::Release);
+}
+// These are verified host controller paths, not global input hooks.
+// Retained native Hub sessions also keep the background game neutral,
+// while other apps and our overlay still receive their own input.
+fn controller_gate()->bool{
+    active() || (NATIVE_OVERLAY.load(Ordering::Acquire)&&NATIVE_WINDOW.load(Ordering::Acquire)!=0)
+}
+fn native_foreground()->bool{
+    let w=NATIVE_WINDOW.load(Ordering::Acquire);
+    w!=0 && unsafe{GetForegroundWindow()} as usize==w
+}
+// 0=up, 1=forwarded down, 2=captured down. A held press cannot
+// become a new activation just because the focus changes.
+fn confirm_sample(state:&AtomicUsize,down:bool,kind:usize,source:&str)->bool{
+    if !down{state.store(0,Ordering::Release);return false;}
+    let known=NATIVE_WINDOW.load(Ordering::Acquire)!=0;
+    let old=state.load(Ordering::Acquire);
+    // A button already captured in the game stays captured until release,
+    // even if foreground changes before the controller reports that release.
+    if old!=0{return old==2&&known;}
+    if state.compare_exchange(0,1,Ordering::AcqRel,Ordering::Acquire).is_err(){
+        return state.load(Ordering::Acquire)==2&&known;
+    }
+    if !known{return false;}
+    let fg=native_foreground();
+    if NATIVE_ARMED.load(Ordering::Acquire) && CONFIRM_EDGES.fetch_add(1,Ordering::Relaxed)<128{
+        log(&format!("PAUSE06 R35 INPUT EDGE source={source} foreground={fg}"));
+    }
+    let accepted=super::pause_lifecycle::confirm_repeat(kind) ||
+        (!controller_gate() && NATIVE_ARMED.load(Ordering::Acquire) &&
+            super::pause_lifecycle::confirm_native_input(kind,source,fg));
+    if accepted{
+        state.store(2,Ordering::Release);
+        log(&format!("PAUSE06 R35 INPUT CONSUMED source={source}"));
+    }
+    accepted
+}
 static ESCAPE:AtomicBool=AtomicBool::new(false);
 static ORIG_KEY:AtomicUsize=AtomicUsize::new(0);
 static ORIG_RAW:AtomicUsize=AtomicUsize::new(0);
@@ -63,11 +113,21 @@ unsafe extern "system" fn key(vk:i32)->i16 {
 unsafe extern "system" fn pad(index:u32,out:*mut XINPUT_STATE)->u32 {
     let f:unsafe extern "system" fn(u32,*mut XINPUT_STATE)->u32=std::mem::transmute(ORIG_PAD.load(Ordering::Acquire));
     let r=f(index,out);
-    if r==0&&!out.is_null()&&active(){
-        COUNT_PAD.fetch_add(1,Ordering::Relaxed);
-        // A distinct packet number makes consumers notice the neutral state.
-        let packet=(*out).packet ^ 0x80000000;
-        *out=XINPUT_STATE{packet,..XINPUT_STATE::default()};
+    if r==0&&!out.is_null(){
+        if let Some(state)=CONFIRM_PADS.get(index as usize){
+            if confirm_sample(state,(*out).buttons&0x1000!=0,2,"xinput-A"){
+                (*out).buttons&=!0x1000;
+                (*out).packet^=0x40000000;
+                COUNT_PAD.fetch_add(1,Ordering::Relaxed);
+            }
+        }
+        if controller_gate(){
+            COUNT_PAD.fetch_add(1,Ordering::Relaxed);
+            let packet=(*out).packet ^ 0x80000000;
+            *out=XINPUT_STATE{packet,..XINPUT_STATE::default()};
+        }
+    }else if let Some(state)=CONFIRM_PADS.get(index as usize){
+        state.store(0,Ordering::Release);
     }
     r
 }
@@ -121,11 +181,26 @@ unsafe extern "system" fn dispatch(m:*const MSG)->isize {
 }
 unsafe extern "C" fn sdl_button(p:HANDLE,b:i32)->bool {
     let f:unsafe extern "C" fn(HANDLE,i32)->bool=std::mem::transmute(SDL_BUTTON.load(Ordering::Acquire));
-    if active(){COUNT_SDL_BUTTON.fetch_add(1,Ordering::Relaxed);false}else{f(p,b)}
+    if b==0 {
+        // SDL standard gamepad SOUTH (A / Cross). Track the active device
+        // so a second idle device cannot reset the first device's hold.
+        let down=f(p,b);
+        let dev=p as usize;
+        if dev!=0 && down{
+            let _=CONFIRM_SDL_OWNER.compare_exchange(0,dev,Ordering::AcqRel,Ordering::Acquire);
+        }
+        if dev!=0 && CONFIRM_SDL_OWNER.load(Ordering::Acquire)==dev{
+            let blocked=confirm_sample(&CONFIRM_SDL,down,2,"sdl-south");
+            if !down{let _=CONFIRM_SDL_OWNER.compare_exchange(dev,0,Ordering::AcqRel,Ordering::Acquire);}
+            if blocked||controller_gate(){COUNT_SDL_BUTTON.fetch_add(1,Ordering::Relaxed);return false;}
+        }
+        return down&&!controller_gate();
+    }
+    if controller_gate(){COUNT_SDL_BUTTON.fetch_add(1,Ordering::Relaxed);false}else{f(p,b)}
 }
 unsafe extern "C" fn sdl_axis(p:HANDLE,b:i32)->i16 {
     let f:unsafe extern "C" fn(HANDLE,i32)->i16=std::mem::transmute(SDL_AXIS.load(Ordering::Acquire));
-    if active(){COUNT_SDL_AXIS.fetch_add(1,Ordering::Relaxed);0}else{f(p,b)}
+    if controller_gate(){COUNT_SDL_AXIS.fetch_add(1,Ordering::Relaxed);0}else{f(p,b)}
 }
 unsafe extern "system" fn proc_lookup(m:HANDLE,n:*const u8)->*mut c_void {
     let f:unsafe extern "system" fn(HANDLE,*const u8)->*mut c_void=std::mem::transmute(ORIG_PROC.load(Ordering::Acquire));

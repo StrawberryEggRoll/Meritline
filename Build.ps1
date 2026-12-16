@@ -13,6 +13,28 @@ if(!(Test-Path -LiteralPath $vswhere)){throw 'Visual Studio Build Tools with C++
 $vs=(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
 if(!$vs){throw 'Visual Studio x64 C++ toolchain not found.'}
 $dev=Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+$vendor=Join-Path $Repo 'vendor\minhook'
+if(!(Test-Path -LiteralPath (Join-Path $vendor 'LICENSE.txt') -PathType Leaf)){throw 'Missing MinHook source and license.'}
+$token = [Guid]::NewGuid().ToString('N').Substring(0,8)
+$nativeBuild=Join-Path $Repo ('target\pause06-minhook-'+$token)
+New-Item -ItemType Directory -Path $nativeBuild | Out-Null
+$batch=Join-Path $nativeBuild 'build-minhook.cmd'
+@"
+@echo off
+call "$dev" >nul
+if errorlevel 1 exit /b 1
+cd /d "$nativeBuild"
+cl.exe /nologo /c /O2 /MD /W3 /DWIN32_LEAN_AND_MEAN "$vendor\src\buffer.c" "$vendor\src\hook.c" "$vendor\src\trampoline.c" "$vendor\src\hde\hde64.c"
+if errorlevel 1 exit /b 1
+lib.exe /nologo /OUT:meritline_pause_minhook.lib buffer.obj hook.obj trampoline.obj hde64.obj
+if errorlevel 1 exit /b 1
+"@ | Set-Content -LiteralPath $batch -Encoding ASCII
+& cmd.exe /d /c "`"$batch`""
+if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath (Join-Path $nativeBuild 'meritline_pause_minhook.lib') -PathType Leaf)) {
+    throw 'Static MinHook build failed.'
+}
+
+
 $work=Join-Path $Repo 'target\renderer-host'
 New-Item -ItemType Directory -Force -Path $work|Out-Null
 if(!$WebViewSdk){
@@ -73,9 +95,20 @@ $oldEncoded=$env:CARGO_ENCODED_RUSTFLAGS;$oldRust=$env:RUSTFLAGS;$oldTarget=$env
 $buildDir=Join-Path $Repo 'target\release-build'
 try{
  Remove-Item Env:CARGO_ENCODED_RUSTFLAGS,Env:RUSTFLAGS -ErrorAction SilentlyContinue
+
+ $env:CARGO_ENCODED_RUSTFLAGS="-L"+[char]31+"native=$nativeBuild"
  $env:CARGO_TARGET_DIR=$buildDir
+ & (Join-Path $Repo 'tests\Test-Updater.ps1')
  Push-Location $Repo
  try{
+  $metadataJson = & cargo metadata --locked --no-deps --format-version 1
+  if($LASTEXITCODE -ne 0){throw 'Cargo metadata failed.'}
+  $metadata=($metadataJson -join [Environment]::NewLine) | ConvertFrom-Json
+  $packages=@($metadata.packages | Where-Object {$_.name -ceq 'achievements'})
+  if($packages.Count -ne 1){throw 'Meritline Cargo package not resolved.'}
+  $version=[string]$packages[0].version
+  if($version -cnotmatch '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$'){throw 'Build requires stable version in Cargo.toml.'}
+  Write-Host "Meritline version: $version"
   & cargo test --locked --target x86_64-pc-windows-msvc --lib
   if($LASTEXITCODE -ne 0){throw 'Cargo test failed.'}
   & cargo build --locked --release --target x86_64-pc-windows-msvc --lib
@@ -83,8 +116,21 @@ try{
  }finally{Pop-Location}
  $dll=Join-Path $buildDir 'x86_64-pc-windows-msvc\release\achievements.dll'
  if(!(Test-Path -LiteralPath $dll -PathType Leaf)){throw 'Expected DLL not found.'}
+ $binary=[Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($dll))
+ foreach($marker in @("MERITLINE $version ADAPTIVE CAPTURE",'STORAGE02 selected=','PAUSE06 UI HUB OPEN','PAUSE06 R45G FOCUS CLICK','PAUSE06 R45 UPDATE READY','PAUSE06 R38 TAB AUDIO PLAY','https://api.github.com/repos/iamdopamine/Meritline/releases/latest')){
+  if(!$binary.Contains($marker)){throw "Missing build marker: $marker"}
+ }
  $dist=Join-Path $Repo 'dist';New-Item -ItemType Directory -Force -Path $dist|Out-Null
  Copy-Item -LiteralPath $dll -Destination (Join-Path $dist 'Achievements.dll') -Force
  Write-Host "Build OK: $dist\Achievements.dll" -ForegroundColor Green
- Get-FileHash -LiteralPath (Join-Path $dist 'Achievements.dll') -Algorithm SHA256
+ $hash=(Get-FileHash -LiteralPath (Join-Path $dist 'Achievements.dll') -Algorithm SHA256).Hash.ToLowerInvariant()
+ if((Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant() -cne $hash){throw 'DLL copy integrity mismatch.'}
+ [IO.File]::WriteAllText((Join-Path $dist 'Achievements.dll.sha256'),($hash+"  Achievements.dll"+[Environment]::NewLine),[Text.Encoding]::ASCII)
+ [IO.File]::WriteAllText((Join-Path $dist 'release-tag.txt'),("v"+$version),[Text.Encoding]::ASCII)
+ foreach($notice in @('OFL-Oswald.txt','OFL-Montserrat.txt','LICENSE-OpenSans.txt','NOTICE-OpenSans.txt')){
+  Copy-Item -LiteralPath (Join-Path $src $notice) -Destination $dist -Force
+ }
+ Copy-Item -LiteralPath (Join-Path $vendor 'LICENSE.txt') -Destination (Join-Path $dist 'LICENSE-MinHook.txt') -Force
+ Write-Host "SHA256: $hash"
+ Write-Host "Release tag: v$version"
 }finally{$env:CARGO_ENCODED_RUSTFLAGS=$oldEncoded;$env:RUSTFLAGS=$oldRust;$env:CARGO_TARGET_DIR=$oldTarget}
