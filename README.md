@@ -27,8 +27,7 @@ Meritline brings real-time achievement tracking, console-inspired notifications,
     <img src=".github/showcase.png" width="1795" alt="Watch Meritline Showcase">
   </a>
 </p>
-
----
+<center>Tried the new Pause Menu Hub? Join us on Fluxer and tell us how it feels with your controller.</center>
 
 ## Built with the community
 
