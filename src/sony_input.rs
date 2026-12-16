@@ -3,7 +3,7 @@
 //! One Sony controller occupies its own slot, separate from the four XInput slots.
 #[path="pad_reports.rs"]
 mod pad_reports;
-pub(crate) use pad_reports::neutralize_report;
+pub(crate) use pad_reports::{neutralize_report,cross_down,clear_cross};
 use std::{ffi::c_void, mem::size_of, ptr::null_mut, sync::Mutex, thread, time::{Duration, Instant}};
 type Handle = *mut c_void;
 const BAD_HANDLE: Handle = usize::MAX as Handle;

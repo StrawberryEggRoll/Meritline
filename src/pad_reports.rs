@@ -19,6 +19,16 @@ fn layout(pid:u32,r:&[u8])->Option<Layout>{
 }
 pub(crate) fn button_offset(pid:u32,r:&[u8])->Option<usize>{Some(layout(pid,r)?.buttons)}
 fn crc(r:&[u8])->u32 {let mut c=!0u32;for b in std::iter::once(&0xa1u8).chain(r){c^=*b as u32;for _ in 0..8{c=(c>>1)^(0xedb88320 & (c&1).wrapping_neg());}} !c}
+// R45M: consume Cross only, preserving all other report fields.
+pub(crate) fn cross_down(pid:u32,r:&[u8])->Option<bool>{
+    Some(r[layout(pid,r)?.buttons]&0x20!=0)
+}
+pub(crate) fn clear_cross(pid:u32,r:&mut[u8])->bool{
+    let Some(l)=layout(pid,r) else{return false;};
+    r[l.buttons]&=!0x20;
+    if l.full_bt {let c=crc(&r[..74]);r[74..78].copy_from_slice(&c.to_le_bytes());}
+    true
+}
 pub(crate) fn neutralize_report(pid:u32,r:&mut[u8])->bool{
     let Some(l)=layout(pid,r) else{return false;};
     r[l.sticks..l.sticks+4].fill(128);
@@ -42,4 +52,16 @@ pub(crate) fn neutralize_report(pid:u32,r:&mut[u8])->bool{
  }
  #[test]fn unknown_untouched(){let mut r=[0xff;64];let before=r;assert!(!neutralize_report(0x05c4,&mut r));assert_eq!(r,before);}
  #[test]fn bluetooth_crc(){let mut r=[0xff;78];r[0]=0x31;assert!(neutralize_report(0x0ce6,&mut r));assert_eq!(&r[74..],&crc(&r[..74]).to_le_bytes());}
+}
+
+#[cfg(test)]
+#[test]fn r45m_cross_only(){
+    for (pid,id,len,b) in [(0x0ce6,1,64,8),(0x0df2,0x31,78,9),(0x05c4,1,64,5),(0x09cc,0x11,78,7)]{
+        let mut r=vec![0xff;len];r[0]=id;let before=r.clone();
+        assert_eq!(cross_down(pid,&r),Some(true));assert!(clear_cross(pid,&mut r));
+        assert_eq!(cross_down(pid,&r),Some(false));
+        for i in 0..len {if i!=b && !(id!=1 && i>=74){assert_eq!(r[i],before[i]);}}
+        if id!=1 {assert_eq!(&r[74..],&crc(&r[..74]).to_le_bytes());}
+    }
+    assert_eq!(cross_down(0,&[1;64]),None);
 }
