@@ -13,7 +13,13 @@ Meritline brings real-time achievement tracking, unlock notifications, automatic
 
 No external launcher. No additional application. Just play.
 
-![Meritline v1.1 in-game overlay](docs/meritline-v1.1.png)
+<!-- <img width="1795" height="977" alt="Meritline achievement overlay" src="https://github.com/user-attachments/assets/0ca5d315-21ca-4d1d-8d34-9c23209ff131" /> -->
+<p align="center">
+  <a href="https://youtu.be/UnJ4ZSbAi5M">
+    <img src=".github/showcase.png" width="1795" alt="Watch Meritline Showcase">
+  </a>
+</p>
+<center>Tried the new Pause Menu Hub? Join us on Fluxer and tell us how it feels with your controller.</center>
 
 ---
 
