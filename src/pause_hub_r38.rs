@@ -5,7 +5,7 @@ use super::pause_layout_r38 as layout;
 #[path="update_labels_r45.rs"]
 mod update_labels_r45;
 
-const BACKGROUND:&[u8;1920*1080*3]=include_bytes!("pause-hub-background.rgb");
+
 const HEADING:&[u8]=include_bytes!("pause-heading.ttf");
 const BODY:&[u8]=include_bytes!("pause-body.ttf");
 const STRONG:&[u8]=include_bytes!("pause-strong.ttf");
@@ -13,7 +13,26 @@ const UI_REGULAR:&[u8]=include_bytes!("pause-text-regular.ttf");
 const UI_SEMIBOLD:&[u8]=include_bytes!("pause-text-semibold.ttf");
 const UI_ACTIONS:&[u8]=include_bytes!("pause-actions-bold.ttf");
 
-fn rgb(v:u32)->Color{Color{r:(v>>16) as u8,g:(v>>8) as u8,b:v as u8,a:255}}
+// Scoped to this renderer; Classic keeps the original palette byte-for-byte.
+thread_local! { static HUB_PANEL: std::cell::Cell<Option<crate::theme::Panel>> = const { std::cell::Cell::new(None) }; }
+struct PanelScope(Option<crate::theme::Panel>);
+impl Drop for PanelScope { fn drop(&mut self){ HUB_PANEL.with(|p|p.set(self.0)); } }
+fn rgb(v:u32)->Color{
+    let original=Color{r:(v>>16) as u8,g:(v>>8) as u8,b:v as u8,a:255};
+    HUB_PANEL.with(|p| match p.get(){None=>original,Some(t)=>match v{
+        0xF6EAF7|0xF8EFF8|0xFFF1FD|0xFFF9FD=>t.text,
+        0xD1BBD4|0xE0CEE4|0xCFACC8=>t.muted,
+        0xF4A3D0|0xF48DB7|0xE88AB1|0xEA95C9=>t.accent,
+        0xF8F7F8|0xD9C8DF=>t.selection.from,
+        0x28202B|0x352139=>t.selection_text,
+        0x614867|0x725174=>t.selection_muted,
+        0xF6EFF7=>t.tab_active,0x2D2031=>t.tab_active_text,0xF2E5F2=>t.tab_text,
+        0xF6DBF8=>t.tab,0xF0D8F4=>t.tab_edge,
+        0xEED5F4|0xFFE6FF|0xE0CADC=>t.divider,
+        0xA18BA6|0x89788D=>t.track,0x4C3158|0x292333|0x20202B=>t.tab,
+        0x88808C=>t.locked_icon,_=>original
+    }})
+}
 fn alpha(v:u32,a:u8)->Color{Color{a,..rgb(v)}}
 
 #[cfg(windows)]
@@ -208,12 +227,13 @@ fn pause_grade_name(i:usize)->&'static str{
     };grades[i.min(3)]
 }
 fn background(c:&mut Canvas){
+    let background=super::packed_rgb::background();
     let(w,h)=(c.w as usize,c.h as usize);
     // RGB bytes are the exact flattened original wallpaper used in the mockup.
     // Avoid per-frame image decoding and keep the entire surface opaque.
     let px=c.px();
     if (w,h)==(1920,1080){
-        for (out,src) in px.iter_mut().zip(BACKGROUND.chunks_exact(3)){
+        for (out,src) in px.iter_mut().zip(background.chunks_exact(3)){
             *out=(u32::from(src[0])<<16)|(u32::from(src[1])<<8)|u32::from(src[2]);
         }
     }else{
@@ -221,7 +241,7 @@ fn background(c:&mut Canvas){
         for (y,row) in px.chunks_exact_mut(w).enumerate(){
             let off=(y*1080/h)*1920*3;
             for (out,&x) in row.iter_mut().zip(&cols){
-                let i=off+x;*out=(u32::from(BACKGROUND[i])<<16)|(u32::from(BACKGROUND[i+1])<<8)|u32::from(BACKGROUND[i+2]);
+                let i=off+x;*out=(u32::from(background[i])<<16)|(u32::from(background[i+1])<<8)|u32::from(background[i+2]);
             }
         }
     }
@@ -335,6 +355,7 @@ fn badge(a:&mut Paint,font:&Font,x:f32,y:f32,w:f32,h:f32,s:&str,round:bool){
 }
 // Integer module scaling keeps the QR quiet zone and scan edges sharp.
 fn community_qr(a:&mut Paint){
+    let qr=super::packed_rgb::qr();
     let g=a.g;
     let side=(140.*g.s).round().max(41.) as usize;
     let x=(g.x+layout::QR_CX*g.s-side as f32/2.).round();
@@ -344,7 +365,7 @@ fn community_qr(a:&mut Paint){
         let sx=(((xx-x)*layout::QR_SIDE as f32/length) as usize).min(layout::QR_SIDE-1);
         let sy=(((yy-y)*layout::QR_SIDE as f32/length) as usize).min(layout::QR_SIDE-1);
         let i=(sy*layout::QR_SIDE+sx)*3;
-        Color{r:layout::QR_RGB[i],g:layout::QR_RGB[i+1],b:layout::QR_RGB[i+2],a:255}
+        Color{r:qr[i],g:qr[i+1],b:qr[i+2],a:255}
     },|_,_|1.);
 }
 fn wrapped(a:&mut Paint,font:&Font,text:&str,x:f32,y:f32,w:f32,h:f32,size:f32,color:Color){
@@ -444,12 +465,139 @@ fn support_page(a:&mut Paint,hub:&Hub,controller:bool,select:&str,back:&str,back
     };
     footer(a,hub,primary,back_label,select,back,controller);
 }
-pub(super) fn render(hub:&Hub,p:&Progress,icons:&[Option<Icon>],ps:bool,g:Geometry,controller:bool)->Option<Canvas>{
+// Preview 1: read-only live preferences; no registry writes or runtime actions.
+// One continuous pixel-composited gradient, without overlapping strips.
+fn fade_rect(a:&mut Paint,x:f32,y:f32,w:f32,h:f32,color:u32,first:u8,last:u8,hold:f32){
+    let g=a.g;let left=g.x+x*g.s;let top=g.y+y*g.s;let width=w*g.s;let height=h*g.s;
+    a.c.paint(left,top,left+width,top+height,|px,_|{
+        let t=(((px-left)/width-hold)/(1.-hold)).clamp(0.,1.);
+        alpha(color,(first as f32+(last as f32-first as f32)*t).round() as u8)
+    },|_,_|1.);
+}
+// Native geometric selector chevron, antialiased in device pixels.
+fn selector_chevron(a:&mut Paint,x:f32,y:f32,right:bool,ink:Color){
+    let g=a.g;let cx=g.x+x*g.sx;let cy=g.y+y*g.s;
+    let direction=if right{1.}else{-1.};
+    let half=4.5*g.s;let arm=9.*g.s;let radius=1.45*g.s;
+    a.c.paint(cx-half-radius-1.,cy-arm-radius-1.,cx+half+radius+1.,cy+arm+radius+1.,|_,_|ink,|px,py|{
+        let dx=(px-cx)*direction;let dy=(py-cy).abs();
+        let vx=-2.*half;let vy=arm;
+        let t=(((dx-half)*vx+dy*vy)/(vx*vx+vy*vy)).clamp(0.,1.);
+        let ex=dx-half-t*vx;let ey=dy-t*vy;
+        (radius+0.5-(ex*ex+ey*ey).sqrt()).clamp(0.,1.)
+    });
+}
+fn settings_preview(a:&mut Paint,hub:&Hub,p:&crate::settings::Preferences,controller:bool,select:&str,back:&str,back_label:&str,theme:&Theme,theme_pos:(usize,usize)){
+    use crate::settings as cfg;
+    let tr=crate::locale::interface;
+    let fg=rgb(0xF6EAF7);let muted=rgb(0xD1BBD4);let regular=body(false);
+    let on=|v:bool| if v{tr("On")}else{tr("Off")};
+    let mut rows:Vec<(&str,String)>=Vec::new();
+    for group in 0..3 { rows.extend(match group{
+        0=>vec![(tr("Open / close overlay"),cfg::controller_name(p.controller)),(tr("Keyboard"),cfg::shortcut_name(p.shortcut)),(crate::locale::interface("Previous tab"),cfg::controller_name(p.achievements_pad)),(tr("Keyboard"),cfg::shortcut_name(p.achievements_key)),(crate::locale::interface("Next tab"),cfg::controller_name(p.settings_pad)),(tr("Keyboard"),cfg::shortcut_name(p.settings_key)),(tr("Controller icons"),p.prompt_label().into())],
+        1=>vec![(tr("Unlock notifications"),on(p.notifications).into()),(tr("Notification sound"),on(p.sound).into()),(tr("Volume"),format!("{}%",p.volume_pct())),(tr("Notification position"),p.position_label().into()),(tr("Notification duration"),format!("{} s",p.notification_seconds())),(crate::locale::interface("Notification style"),p.notification_label().into()),(crate::locale::interface("Test variant"),p.preview_label().into()),(tr("Test notification"),String::new())],
+        _=>vec![(crate::locale::interface("Interface style"),p.interface_label().into()),(tr("Theme"),theme.name.clone()),(tr("Open themes folder"),String::new())],
+    }); }
+    let descriptions=[
+        ("Choose the controller button used to open and close the Meritline overlay.","Defina o botão do controle utilizado para abrir e fechar o painel da Meritline."),
+        ("Choose the keyboard shortcut for the overlay.","Escolha o atalho do teclado para abrir o painel."),
+        ("Move to the previous tab with this button.","Volte à aba anterior com este botão."),
+        ("Keyboard shortcut for the previous tab.","Atalho de teclado para a aba anterior."),
+        ("Move to the next tab with this button.","Avance para a próxima aba com este botão."),
+        ("Keyboard shortcut for the next tab.","Atalho de teclado para a próxima aba."),
+        ("Choose the controller prompt style.","Escolha o estilo dos ícones do controle."),
+        ("Show achievement unlock notifications.","Exiba notificações ao desbloquear conquistas."),
+        ("Play notification sounds.","Reproduza sons das notificações."),
+        ("Adjust notification sound volume.","Ajuste o volume das notificações."),
+        ("Choose where notifications appear.","Escolha onde as notificações aparecem."),
+        ("Choose how long notifications remain visible.","Escolha por quanto tempo as notificações ficam visíveis."),
+        ("Choose the visual notification style.","Escolha o estilo visual das notificações."),
+        ("Choose the notification test variant.","Escolha o tipo de notificação de teste."),
+        ("Preview a notification.","Visualize uma notificação de teste."),
+        ("Choose the interface style.","Escolha o estilo da interface."),
+        ("Choose the appearance of Meritline.","Escolha a aparência da Meritline."),
+        ("Open the folder containing themes.","Abra a pasta que contém os temas."),
+];
+    if let Some(value)=&hub.remap_text { if hub.settings_selected<6 { rows[hub.settings_selected].1=value.clone(); } }
+    let start=layout::settings_start(hub.settings_selected);
+    for i in start..rows.len(){
+        let y=layout::settings_y(start,i);let group=layout::settings_group(i);
+        if y-42.>=layout::SETTINGS_BOTTOM{break;}
+        if (i==start||layout::settings_group(i-1)!=group)&&y<=layout::SETTINGS_BOTTOM{
+            label(a,&heading(),cfg::title(group+1),47.,y-42.,953.,40.,29.,fg,0,false);
+        }
+        if y+72.>layout::SETTINGS_BOTTOM{break;}
+        let active=hub.settings_selected==i;
+        if active{fade_rect(a,47.,y,953.,72.,0xF8F7F8,255,76,0.48);}
+        let ink=if active{rgb(0x28202B)}else{fg};
+        label(a,&regular,rows[i].0,64.,y,490.,72.,27.,ink,0,false);
+        if i==9{
+            let fraction=p.volume as f32/4.;
+            let x=650.;let w=185.;let mid=y+36.;let t=fraction.clamp(0.,1.);
+            a.rect(x,mid-6.,w,12.,0.,rgb(0x302638));a.rect(x+1.5,mid-4.5,w-3.,9.,0.,rgb(0xA18BA6));
+            a.rect(x+1.5,mid-4.5,(w-3.)*t,9.,0.,rgb(0xF48DB7));
+            a.rect(x+w*t-2.5,mid-10.,5.,20.,0.,rgb(0x302638));a.rect(x+w*t-1.,mid-8.,2.,16.,0.,rgb(0xF48DB7));
+            label(a,&regular,&rows[i].1,850.,y,125.,72.,26.,ink,DT_RIGHT,false);
+        }else if matches!(i,7|8){
+            let enabled=if i==7{p.notifications}else{p.sound};
+            label(a,&regular,&rows[i].1,730.,y,150.,72.,26.,ink,DT_RIGHT,false);
+            let track=if enabled{rgb(0xE88AB1)}else{rgb(0x89788D)};
+            let linear=|v:u8|{let x=v as f32/255.;if x<=0.04045{x/12.92}else{((x+0.055)/1.055).powf(2.4)}};
+            let lum=0.2126*linear(track.r)+0.7152*linear(track.g)+0.0722*linear(track.b);
+            let knob=if lum>0.179{Color{r:24,g:24,b:28,a:255}}else{Color{r:255,g:255,b:255,a:255}};
+            a.rect(902.,y+23.,58.,26.,13.,rgb(0x302638));a.rect(903.,y+24.,56.,24.,12.,track);
+            a.rect(if enabled{936.}else{906.},y+26.,20.,20.,10.,knob);
+        }else if let Some((index,total))=match i{6=>Some((p.prompt_mode,3)),10=>Some((p.corner,7)),11=>Some((p.duration,6)),12=>Some((p.notification_style,5)),13=>Some((p.preview_kind,match p.effective_notification(){2=>3,3|4=>4,_=>1})),15=>Some((p.interface_style,4)),16=>Some(theme_pos),_=>None}{
+            label(a,&regular,&rows[i].1,550.,y,250.,72.,25.,ink,DT_RIGHT,false);
+            let current=index.min(total.saturating_sub(1))+1;
+            label(a,&regular,&current.to_string(),806.,y,34.,72.,25.,ink,DT_CENTER,false);
+            label(a,&regular,"/",844.,y,22.,72.,25.,Color{a:115,..ink},DT_CENTER,false);
+            label(a,&regular,&total.to_string(),870.,y,38.,72.,25.,ink,DT_CENTER,false);
+            selector_chevron(a,940.,y+36.,false,ink);
+            selector_chevron(a,978.,y+36.,true,ink);
+        }else{label(a,&regular,&rows[i].1,550.,y,425.,72.,25.,ink,DT_RIGHT,false);}
+        a.rect(47.,y+72.,953.,1.,0.,alpha(0xEED5F4,38));
+    }
+    a.rect(1010.,221.,6.,600.,3.,alpha(0xEED5F4,45));
+    let last=layout::settings_start(layout::SETTINGS_ROWS-1).max(1);
+    a.rect(1010.,221.+(600.-228.)*start as f32/last as f32,6.,228.,3.,alpha(0xEED5F4,125));
+    let i=hub.settings_selected.min(rows.len()-1);
+    label(a,&heading(),rows[i].0,1170.,179.,696.,48.,32.,fg,0,false);
+    fade_rect(a,1170.,231.,696.,2.,0xF4A3D0,255,0,0.);
+    wrapped(a,&regular,crate::locale::interface(descriptions[i].0),1170.,253.,696.,150.,27.,fg);
+    label(a,&regular,&format!("{} / {}",i+1,rows.len()),47.,895.,300.,45.,23.,fg,0,false);
+
+    if hub.remap_text.is_some(){footer(a,hub,None,crate::locale::interface("Cancel"),select,back,controller);}else{footer(a,hub,if hub.settings_selected<6{Some(crate::locale::interface("Change"))}else{None},back_label,select,back,controller);}
+}
+
+// Reuse the flattened Classic wallpaper as a tone-on-tone detail map.
+// Its original diagonal gradient is reconstructed analytically; only the
+// residual artwork detail is transferred to the selected theme background.
+fn themed_background(c:&mut Canvas,theme:&Theme){
+    let background=super::packed_rgb::background();
+    let (w,h)=(c.w as f32,c.h as f32);
+    let sample=theme.panel.background.sampler(0.,0.,w,h);
+    c.mask.fill(255);
+    c.paint(0.,0.,w,h,|x,y|{
+        let sx=((x/w)*1920.) as usize;
+        let sy=((y/h)*1080.) as usize;
+        let sx=sx.min(1919);let sy=sy.min(1079);
+        let i=(sy*1920+sx)*3;
+        let reference=(99.95+0.0332075*sx as f32-0.0515225*sy as f32).clamp(67.,144.);
+        let detail=((background[i] as f32-reference)/reference).clamp(-0.65,0.35);
+        let base=sample(x,y);
+        let tone=|b:u8| (b as f32*(1.+detail)).clamp(0.,255.) as u8;
+        Color{r:tone(base.r),g:tone(base.g),b:tone(base.b),a:255}
+    },|_,_|1.);
+}
+
+pub(super) fn render(hub:&Hub,p:&Progress,icons:&[Option<Icon>],ps:bool,g:Geometry,controller:bool,prefs:&crate::settings::Preferences,theme:&Theme,custom:bool,theme_pos:(usize,usize))->Option<Canvas>{
     if g.s<0.3{return None;}
     register_fonts();
     let mut c=Canvas::new(g.w,g.h)?;
     audit_fonts(&mut c);
-    background(&mut c);
+    let _scope=PanelScope(HUB_PANEL.with(|p|p.replace(if custom{Some(theme.panel)}else{None})));
+    if custom {themed_background(&mut c,theme);} else {background(&mut c);}
     let fg=rgb(0xF6EAF7);let muted=rgb(0xD1BBD4);let accent=rgb(0xF4A3D0);
     let pal=Palette{panel:rgb(0x4C3158),line:alpha(0xEED5F4,43),muted,text:fg,accent,accent_text:accent,locked:rgb(0x88808C),track:alpha(0xEED5F4,43),icon_radius:4.};
     let mut a=Paint{c,g,p:pal,body:body(false),strong:body(true)};
@@ -481,11 +629,15 @@ pub(super) fn render(hub:&Hub,p:&Progress,icons:&[Option<Icon>],ps:bool,g:Geomet
     badge(&mut a,&strong_font,47.,105.,31.,23.,prev,false);
     for (i,&(x,w)) in layout::TABS.iter().enumerate(){
         let active=hub.pause_tab_index()==Some(i);
-        let tab_label=if i==layout::SUPPORT_TAB{community_labels()[0]}else{l[2+i]};
+        let tab_label=if i==layout::SETTINGS_TAB{crate::settings::title(0)}else if i==layout::SUPPORT_TAB{community_labels()[0]}else{l[2+i]};
         tab(&mut a,x,w,active);
         label(&mut a,&title_font,tab_label,x+11.,98.,w-22.,37.,23.,if active{rgb(0x2D2031)}else{rgb(0xF2E5F2)},DT_CENTER,false);
     }
-    badge(&mut a,&strong_font,944.,105.,31.,23.,next,false);
+    badge(&mut a,&strong_font,1175.,105.,31.,23.,next,false);
+    if hub.settings_open{
+        settings_preview(&mut a,hub,prefs,controller,select,back,l[11],theme,theme_pos);
+        a.c.finish();return Some(a.c);
+    }
     if hub.support_open{
         support_page(&mut a,hub,controller,select,back,l[11]);
         a.c.finish();return Some(a.c);

@@ -101,7 +101,7 @@ mod catalog_tests {
             let key=cols[0]; assert!(seen.insert(key));
             for l in ALL { assert_eq!(interface_for(l,key),cols[column(l)]); }
         }
-        assert_eq!(seen.len(),65);
+        assert_eq!(seen.len(),94);
         assert_eq!(interface_for(Locale::Pt,"Settings"),"Configurações");
         assert_eq!(interface_for(Locale::PtPt,"Settings"),"Definições");
         assert_eq!(interface_for(Locale::Ja,"Settings"),"設定");

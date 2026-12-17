@@ -1108,6 +1108,9 @@ fn poll_native_icon(){
         if r.row.label==ACH_LABEL{
             let registered=bank==native_bank::BANK&&native_bank::live(base);
             let bound=registered&&matches!(active,private_icons::NORMAL|private_icons::FOCUS);
+            if matches!(property,private_icons::NORMAL|private_icons::FOCUS) {
+                native_trophy::audit(base,capture.scene.seq as usize,focused);
+            }
             log(&format!("PAUSE06 R35 WIDGET LIVE scene={} node={:08x} bank={bank:016x} property={property:08x} active={active:08x} focused={focused:?} registered={registered} custom_active={bound}",capture.scene.seq,r.node_id));
         }
         let name=match r.row.label{ACH_LABEL=>"ACHIEVEMENTS",SETTINGS_LABEL=>"SETTINGS",_=>"MAP"};
