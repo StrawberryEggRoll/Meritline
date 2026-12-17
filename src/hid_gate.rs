@@ -1,6 +1,8 @@
 //! Host IAT only. Never cancels IO, changes its return value, intercepts the
 //! overlay's own reads, writes to the hardware, or modifies a pending buffer.
-use super::{active,log};
+use super::{active,log,confirm_sample,NATIVE_WINDOW};
+static CROSS:AtomicUsize=AtomicUsize::new(0);
+static SAMPLES:AtomicUsize=AtomicUsize::new(0);
 use std::{collections::HashMap,ffi::c_void,sync::{Mutex,OnceLock},sync::atomic::{AtomicUsize,Ordering}};
 type H=*mut c_void;
 pub(super) static READ:AtomicUsize=AtomicUsize::new(0);
@@ -23,9 +25,15 @@ fn known_pid(h:H,n:u32)->Option<u32>{
     (ok!=0&&a.vid==0x054c&&matches!(a.pid,0x05c4|0x09cc|0x0ba0|0x0ce6|0x0df2)).then_some(a.pid as u32)
 }
 unsafe fn neutral(p:Pending,got:u32){
-    if active()&&got>0&&(got as usize)<=p.len&&p.buf!=0 {
+    if got>0&&(got as usize)<=p.len&&p.buf!=0 {
         let r=std::slice::from_raw_parts_mut(p.buf as *mut u8,got as usize);
-        if crate::sony_input::neutralize_report(p.pid,r){COUNT.fetch_add(1,Ordering::Relaxed);}
+        if let Some(down)=crate::sony_input::cross_down(p.pid,r){
+            if SAMPLES.fetch_add(1,Ordering::Relaxed)==0 {log("PAUSE06 R45M Sony host report recognized");}
+            if confirm_sample(&CROSS,down,2,"R45M-sony-cross"){
+                crate::sony_input::clear_cross(p.pid,r);
+            }
+        }
+        if active()&&crate::sony_input::neutralize_report(p.pid,r){COUNT.fetch_add(1,Ordering::Relaxed);}
     }
 }
 fn take(h:H,ov:H)->Option<Pending>{pending().lock().ok()?.remove(&(h as usize,ov as usize))}
@@ -34,7 +42,7 @@ pub(super) unsafe extern "system" fn read(h:H,buf:*mut c_void,n:u32,got:*mut u32
     let f:unsafe extern "system" fn(H,*mut c_void,u32,*mut u32,H)->i32=std::mem::transmute(READ.load(Ordering::Acquire));
     // Identify only candidate reads; restore the caller's last-error before real IO.
     let saved=GetLastError();
-    let p=if !buf.is_null()&&active()&&(ov.is_null()||verified(2)||verified(4)){known_pid(h,n).map(|pid|Pending{buf:buf as usize,len:n as usize,pid})}else{None};
+    let p=if !buf.is_null()&&(active()||NATIVE_WINDOW.load(Ordering::Acquire)!=0||CROSS.load(Ordering::Acquire)!=0)&&(ov.is_null()||verified(2)||verified(4)){known_pid(h,n).map(|pid|Pending{buf:buf as usize,len:n as usize,pid})}else{None};
     if !ov.is_null(){if let Ok(mut m)=pending().lock(){let key=(h as usize,ov as usize);m.remove(&key);if let Some(p)=p{if m.len()<128{m.insert(key,p);}}}}
     SetLastError(saved);
     let ret=f(h,buf,n,got,ov);let err=GetLastError();

@@ -2,6 +2,13 @@
 use super::*;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+#[path="pause_layout_r38.rs"]
+mod pause_layout_r38;
+#[cfg(windows)]
+#[path="pause_hub_r38.rs"]
+mod pause_hub_r38;
+#[path="updater_r45.rs"]
+mod updater_r45;
 
 pub(crate) const W:f32=1440.0;
 pub(crate) const H:f32=1080.0;
@@ -26,10 +33,26 @@ pub(crate) fn date_utc(at:u64)->String{
 fn fold(s:&str)->String{s.to_lowercase().chars().map(|c|match c{'á'|'à'|'â'|'ã'|'ä'=>'a','é'|'è'|'ê'|'ë'=>'e','í'|'ì'|'î'|'ï'=>'i','ó'|'ò'|'ô'|'õ'|'ö'=>'o','ú'|'ù'|'û'|'ü'=>'u','ç'=>'c','ñ'=>'n',_=>c}).collect()}
 
 #[derive(Clone,Copy)]
-pub struct Geometry{pub w:i32,pub h:i32,pub(crate) s:f32,pub(crate) x:f32,pub(crate) y:f32}
+pub struct Geometry{pub w:i32,pub h:i32,pub(crate) s:f32,pub(crate) sx:f32,pub(crate) x:f32,pub(crate) y:f32,native:bool}
 impl Geometry{
-    pub fn new(w:f32,h:f32)->Self{let mut w=w.round().clamp(1.0,4096.0) as i32;let mut h=h.round().clamp(1.0,4096.0) as i32;if w as i64*h as i64>8_294_400{let k=(8_294_400.0/(w as f32*h as f32)).sqrt();w=(w as f32*k).floor().max(1.0) as i32;h=(h as f32*k).floor().max(1.0) as i32;}let s=(w as f32/W).min(h as f32/H);Self{w,h,s,x:(w as f32-W*s)/2.0,y:(h as f32-H*s)/2.0}}
-    pub fn point(self,x:f32,y:f32)->(f32,f32){((x-self.x)/self.s,(y-self.y)/self.s)}
+    pub fn new(w:f32,h:f32)->Self{let mut w=w.round().clamp(1.0,4096.0) as i32;let mut h=h.round().clamp(1.0,4096.0) as i32;if w as i64*h as i64>8_294_400{let k=(8_294_400.0/(w as f32*h as f32)).sqrt();w=(w as f32*k).floor().max(1.0) as i32;h=(h as f32*k).floor().max(1.0) as i32;}let s=(w as f32/W).min(h as f32/H);Self{w,h,s,sx:s,x:(w as f32-W*s)/2.0,y:(h as f32-H*s)/2.0,native:false}}
+    // R38 pause page uses its own 1920x1080 coordinate system.
+    // Preserve the old 1440x1080 transform for the sidebar Hub.
+    pub fn for_session(w:f32,h:f32,native:bool)->Self{
+        let mut g=Self::new(w,h);
+        if native{
+            g.native=true;
+            g.s=(g.w as f32/pause_layout_r38::WIDTH).min(g.h as f32/pause_layout_r38::HEIGHT);
+            g.sx=g.s;g.x=(g.w as f32-pause_layout_r38::WIDTH*g.s)/2.;
+            g.y=(g.h as f32-pause_layout_r38::HEIGHT*g.s)/2.;
+        }
+        g
+    }
+    pub fn pause_banner_point(self,x:f32,y:f32)->(f32,f32){
+        let top=-self.y/self.s;
+        if y>=top&&y<top+pause_layout_r38::UPDATE_BANNER_H{(x,0.)}else if y<pause_layout_r38::UPDATE_BANNER_H{(x,pause_layout_r38::UPDATE_BANNER_H)}else{(x,y)}
+    }
+    pub fn point(self,x:f32,y:f32)->(f32,f32){((x-self.x)/self.sx,(y-self.y)/self.s)}
 }
 #[derive(Clone,Copy,PartialEq,Eq,Debug)]
 pub(crate) enum Filter{All,Done,Locked,Pinned}
@@ -98,8 +121,8 @@ fn next_key(slots:&[KeySlot],selected:usize,a:Action)->usize{
         .min_by(|(_,a),(_,b)|score(a).1.total_cmp(&score(b).1)).map(|(i,_)|i).unwrap_or(selected)
 }
 pub(crate) fn toolbar_rect(i:usize,ps:bool)->(f32,f32,f32,f32){let dy=if ps{62.}else{0.};let (x,w)= [(100.,58.),(166.,126.),(300.,113.),(421.,104.),(991.,211.),(1212.,128.)][i.min(5)];(x,322.+dy,w,34.)}
-#[derive(Clone,Copy,PartialEq,Eq)]
-pub enum Outcome{None,Changed,Back}
+#[derive(Clone,Copy,PartialEq,Eq,Debug)]
+pub enum Outcome{None,Changed,Back,OpenSupport}
 // HUB21: game-owned statistic, read-only, no native execution or ScriptHook.
 pub(crate) mod native_playtime {
     use std::time::{Duration,Instant};
@@ -326,6 +349,10 @@ pub(crate) mod native_playtime {
 }
 
 pub struct Hub{
+    pause_page:bool,
+    pause_footer:std::cell::Cell<Option<pause_layout_r38::FooterLayout>>,
+    pause_update_seen:std::cell::Cell<Option<u64>>,
+    support_open:bool,support_error:bool,community_selected:usize,credit_page:usize,
     playtime:native_playtime::Reader,
     pub(crate) filter:Filter,pub(crate) sort:Sort,pub(crate) page:usize,pub(crate) selected:usize,pub(crate) query:String,pub editing:bool,pub(crate) pins:BTreeSet<usize>,path:PathBuf,
     key_prev:[bool;128],search_prev:bool,edit_armed:bool,pub save_error:bool,pub(crate) focus:Focus,pub(crate) keyboard_sel:usize,query_before:String,pub(crate) keyboard_style:KeyboardStyle,cursor:usize,pub(crate) key_shift:bool,pub(crate) key_symbols:bool,pub(crate) key_accents:bool,trigger_prev:Option<[bool;2]>,pub(crate) trigger_available:bool,
@@ -333,21 +360,36 @@ pub struct Hub{
 impl Hub{
     pub fn open(path:PathBuf)->Self{
         let pins=std::fs::read_to_string(&path).ok().filter(|s|s.len()<4096).map(|s|s.lines().filter_map(|v|v.trim().parse::<usize>().ok()).filter(|&v|v>=1&&v<=LIST.len()+1).map(|v|v-1).collect()).unwrap_or_default();
-        Self{playtime:native_playtime::Reader::new(),filter:Filter::All,sort:Sort::Game,page:0,selected:0,query:String::new(),editing:false,pins,path,key_prev:[false;128],search_prev:false,edit_armed:false,save_error:false,focus:Focus::Rows,keyboard_sel:0,query_before:String::new(),keyboard_style:KeyboardStyle::Xbox,cursor:0,key_shift:false,key_symbols:false,key_accents:false,trigger_prev:None,trigger_available:false}
+        Self{pause_page:false,pause_footer:std::cell::Cell::new(None),pause_update_seen:std::cell::Cell::new(None),support_open:false,support_error:false,community_selected:0,credit_page:0,playtime:native_playtime::Reader::new(),filter:Filter::All,sort:Sort::Game,page:0,selected:0,query:String::new(),editing:false,pins,path,key_prev:[false;128],search_prev:false,edit_armed:false,save_error:false,focus:Focus::Rows,keyboard_sel:0,query_before:String::new(),keyboard_style:KeyboardStyle::Xbox,cursor:0,key_shift:false,key_symbols:false,key_accents:false,trigger_prev:None,trigger_available:false}
+    }
+    pub fn open_pause(path:PathBuf)->Self{
+        let mut h=Self::open(path);h.pause_page=true;h
+    }
+    // Swap presentation state only. There is one live playtime reader and
+    // one persistent pin set, independent of which entry point is active.
+    pub fn swap_view(&mut self,other:&mut Self){
+        std::mem::swap(&mut self.playtime,&mut other.playtime);
+        std::mem::swap(&mut self.pins,&mut other.pins);
+        std::mem::swap(&mut self.path,&mut other.path);
+        std::mem::swap(&mut self.save_error,&mut other.save_error);
+        std::mem::swap(self,other);
     }
     // No disk counters or historical estimates: the active game's own statistic only.
     pub fn init_playtime(&mut self,_dir:&std::path::Path)->std::io::Result<()> {Ok(())}
     pub fn update_playtime(&mut self,_active:bool)->Option<String>{self.playtime.tick()}
     pub(crate) fn playtime_display(&self)->Option<String>{self.playtime.total.map(|ms|{let m=ms/60_000;format!("{}h {:02}m",m/60,m%60)})}
-    pub fn leave(&mut self){self.trigger_prev=None;self.trigger_available=false;self.editing=false;self.edit_armed=false;self.search_prev=false;self.focus=Focus::Toolbar(0);self.reset();}
+    pub fn leave(&mut self){self.pause_footer.set(None);self.pause_update_seen.set(None);self.trigger_prev=None;self.trigger_available=false;self.editing=false;self.edit_armed=false;self.search_prev=false;self.focus=if self.pause_page{Focus::Rows}else{Focus::Toolbar(0)};self.reset();}
+    // Stop edge detectors only. Keep search text, keyboard, filter, page,
+    // and selection intact when the host loses OS focus.
+    pub fn resume_inputs(&mut self){self.trigger_prev=None;self.trigger_available=false;self.edit_armed=false;self.search_prev=false;}
     fn reset(&mut self){self.page=0;self.selected=0;}
     pub(crate) fn items(&self,p:&Progress,ps:bool)->Vec<usize>{
-        let q=fold(&self.query);
+        let q=if self.pause_page{String::new()}else{fold(&self.query)};
         let mut ids:Vec<_>=(0..LIST.len()+usize::from(ps)).filter(|&id|{
             let d=done(p,id);let matches=match self.filter{Filter::All=>true,Filter::Done=>d,Filter::Locked=>!d,Filter::Pinned=>self.pins.contains(&id)};
             matches&&(q.is_empty()||{let(n,_,desc)=details(id);fold(&format!("{n} {desc}")).contains(&q)})
         }).collect();
-        match self.sort{Sort::Game=>{},Sort::Name=>ids.sort_by_cached_key(|&id|fold(&details(id).0)),Sort::Score=>ids.sort_by_key(|&id|if ps{grade(id) as u32}else{u32::MAX-LIST[id].1})};ids
+        if !self.pause_page{match self.sort{Sort::Game=>{},Sort::Name=>ids.sort_by_cached_key(|&id|fold(&details(id).0)),Sort::Score=>ids.sort_by_key(|&id|if ps{grade(id) as u32}else{u32::MAX-LIST[id].1})};}ids
     }
     pub(crate) fn pinned(&self,ps:bool)->Vec<usize>{self.pins.iter().copied().filter(|&i|i<LIST.len()||ps).collect()}
     pub(crate) fn has_pins(&self,ps:bool)->bool{!self.pinned(ps).is_empty()&&self.filter!=Filter::Pinned}
@@ -357,6 +399,49 @@ impl Hub{
     fn clamp(&mut self,p:&Progress,ps:bool){let n=self.items(p,ps).len();let per=self.per_page(ps);self.page=self.page.min(n.div_ceil(per).max(1)-1);self.selected=self.selected.min(n.saturating_sub(self.page*per).min(per).saturating_sub(1));if matches!(self.focus,Focus::Pinned(_))&&!self.has_pins(ps){self.focus=Focus::Rows;}}
     fn toggle(&mut self,id:usize){if !self.pins.remove(&id){self.pins.insert(id);}let txt=self.pins.iter().map(|i|format!("{}\n",i+1)).collect::<String>();let tmp=self.path.with_extension("tmp");self.save_error=std::fs::write(&tmp,txt).and_then(|_|std::fs::rename(&tmp,&self.path)).is_err();}
     fn set_filter(&mut self,i:usize){self.filter=[Filter::All,Filter::Done,Filter::Locked,Filter::Pinned][i.min(3)];self.reset();}
+    pub fn pause_tab_index(&self)->Option<usize>{
+        if !self.pause_page{return None;}
+        if self.support_open{return Some(pause_layout_r38::SUPPORT_TAB);}
+        Some(match self.filter{Filter::All=>0,Filter::Done=>1,Filter::Locked=>2,Filter::Pinned=>3})
+    }
+    fn set_pause_tab(&mut self,i:usize){
+        if self.pause_tab_index()==Some(i){return;}
+        self.support_error=false;
+        self.pause_update_seen.set(None);
+        self.support_open=i==pause_layout_r38::SUPPORT_TAB;
+        if self.support_open{self.community_selected=0;self.credit_page=0;}
+        if !self.support_open{self.set_filter(i);}
+        self.focus=Focus::Rows;
+    }
+    pub fn pause_selected_achievement(&self,p:&Progress,ps:bool)->Option<usize>{
+        if !self.pause_page||self.support_open{return None;}
+        let items=self.items(p,ps);
+        items.get(pause_layout_r38::position(items.len(),self.page,self.selected)).copied()
+    }
+    pub fn pause_community_selection(&self)->Option<usize>{
+        if self.pause_page&&self.support_open{Some(self.community_selected)}else{None}
+    }
+    fn select_community(&mut self,index:usize)->Outcome{
+        let next=index.min(pause_layout_r38::COMMUNITY_ROWS-1);
+        if self.community_selected==next{return Outcome::None;}
+        self.community_selected=next;
+        self.pause_update_seen.set(None);
+        self.credit_page=0;
+        self.support_error=false;
+        Outcome::Changed
+    }
+    fn move_credit_page(&mut self,forward:bool)->Outcome{
+        if self.community_selected!=1{return Outcome::None;}
+        let last=pause_layout_r38::credit_pages()-1;
+        let next=if forward{self.credit_page.saturating_add(1).min(last)}else{self.credit_page.saturating_sub(1)};
+        if self.credit_page==next{return Outcome::None;}
+        self.credit_page=next;Outcome::Changed
+    }
+    pub fn pause_update_revision(&self)->Option<u64>{
+        if self.pause_page{Some(updater_r45::revision())}else{None}
+    }
+    pub fn pause_auto_check(&self){if self.pause_page{updater_r45::auto_check();}}
+    pub fn set_support_error(&mut self,value:bool){if self.pause_page&&self.support_open{self.support_error=value;}}
     fn next_sort(&mut self){self.sort=match self.sort{Sort::Game=>Sort::Name,Sort::Name=>Sort::Score,Sort::Score=>Sort::Game};self.reset();}
     pub fn keyboard_style(&mut self,prefs:&crate::settings::Preferences){
         let style=if prefs.effective_interface()!=3{KeyboardStyle::Xbox}else if prefs.effective_notification()==3{KeyboardStyle::Ps4}else{KeyboardStyle::Ps5};
@@ -375,7 +460,88 @@ impl Hub{
         Key::Shift=>self.key_shift=!self.key_shift,Key::Symbols=>{self.key_symbols=!self.key_symbols;self.key_accents=false;},Key::Accent=>{self.key_accents=!self.key_accents;self.key_symbols=false;},
         Key::Char(c)=>{let text:String=if self.key_shift{c.to_uppercase().collect()}else{c.to_string()};self.insert_text(&text);}
     }}self.reset();}
+    fn pause_action(&mut self,a:Action,p:&Progress,ps:bool)->Outcome{
+        use pause_layout_r38 as lay;
+        if matches!(a,Action::Back){return Outcome::Back;}
+        if matches!(a,Action::Left|Action::Right){
+            let current=self.pause_tab_index().unwrap_or(0);
+            self.set_pause_tab(lay::filter_step(current,matches!(a,Action::Right)));
+            return Outcome::Changed;
+        }
+        if self.support_open{
+            return match a{
+                Action::Up=>self.select_community(self.community_selected.saturating_sub(1)),
+                Action::Down=>self.select_community(self.community_selected.saturating_add(1)),
+                Action::Prev=>self.move_credit_page(false),
+                Action::Next=>self.move_credit_page(true),
+                Action::Pin if self.community_selected==0=>Outcome::OpenSupport,
+                Action::Pin if self.community_selected==2=>{
+                    if updater_r45::activate(self.pause_update_seen.get()){self.pause_update_seen.set(None);Outcome::Changed}else{Outcome::None}
+                },
+                _=>Outcome::None,
+            };
+        }
+        let n=self.items(p,ps).len();
+        self.focus=Focus::Rows;
+        let (page,row)=lay::split(n,lay::position(n,self.page,self.selected));
+        self.page=page;self.selected=row;
+        match a{
+            Action::Up|Action::Down|Action::Prev|Action::Next=>{
+                let step=match a{Action::Up=>-1,Action::Down=>1,Action::Prev=>-(lay::ROWS as i32),_=>lay::ROWS as i32};
+                let (page,row)=lay::moved(n,self.page,self.selected,step);
+                self.page=page;self.selected=row;
+            },
+            Action::Pin=>{
+                if let Some(id)=self.items(p,ps).get(lay::position(n,self.page,self.selected)).copied(){
+                    self.toggle(id);
+                    let new_n=self.items(p,ps).len();
+                    let (page,row)=lay::split(new_n,lay::position(new_n,self.page,self.selected));
+                    self.page=page;self.selected=row;
+                }else{return Outcome::None;}
+            },
+            // No hidden search/sort/keyboard commands in the pause page.
+            _=>return Outcome::None,
+        }
+        Outcome::Changed
+    }
+    fn pause_click(&mut self,x:f32,y:f32,p:&Progress,ps:bool)->Outcome{
+        use pause_layout_r38 as lay;
+        if y<lay::UPDATE_BANNER_H && (lay::UPDATE_BANNER_DEMO || matches!(updater_r45::state(),updater_r45::State::Available(..))){
+            self.set_pause_tab(lay::SUPPORT_TAB);
+            self.select_community(2);
+            return Outcome::Changed;
+        }
+        if let Some(i)=lay::tab_hit(x,y){
+            if self.pause_tab_index()==Some(i){return Outcome::None;}
+            self.set_pause_tab(i);return Outcome::Changed;
+        }
+        match self.pause_footer.get().and_then(|footer|footer.hit(x,y)){
+            Some(lay::FooterAction::Back)=>return Outcome::Back,
+            Some(lay::FooterAction::Primary)=>return self.pause_action(Action::Pin,p,ps),
+            None=>{}
+        }
+        if self.support_open{
+            if let Some(index)=lay::community_row_hit(x,y){return self.select_community(index);}
+            // Only the displayed community URL (or footer) opens a browser.
+            if self.community_selected==0&&lay::community_link_hit(x,y){return Outcome::OpenSupport;}
+            if self.community_selected==1&&lay::credit_pages()>1{
+                if let Some(forward)=lay::credit_page_hit(x,y){return self.move_credit_page(forward);}
+            }
+            return Outcome::None;
+        }
+        let items=self.items(p,ps);
+        let (page,_)=lay::split(items.len(),lay::position(items.len(),self.page,self.selected));
+        if let Some(row)=lay::row_hit(x,y){
+            if let Some(&id)=items.get(page*lay::ROWS+row){
+                self.page=page;self.selected=row;self.focus=Focus::Rows;
+                if (650.0..690.0).contains(&x)&&self.pins.contains(&id){return self.pause_action(Action::Pin,p,ps);}
+                return Outcome::Changed;
+            }
+        }
+        Outcome::None
+    }
     pub fn action(&mut self,a:Action,p:&Progress,ps:bool,_can_type:bool)->Outcome{
+        if self.pause_page{return self.pause_action(a,p,ps);}
         if self.editing{match a{
             Action::Back=>self.end_search(true),Action::Search=>self.end_search(false),Action::Pin=>self.key_activate(),
             Action::Left|Action::Right|Action::Up|Action::Down=>self.keyboard_sel=next_key(&self.slots(),self.keyboard_sel,a),
@@ -438,6 +604,7 @@ impl Hub{
         self.key_prev=cur;if changed{self.reset();}changed
     }
     pub fn click(&mut self,x:f32,y:f32,p:&Progress,ps:bool,can_type:bool)->Outcome{
+        if self.pause_page{return self.pause_click(x,y,p,ps);}
         self.clamp(p,ps);
         let dy=if ps{62.0}else{0.0};
         if self.editing{for (i,s) in self.slots().iter().enumerate(){if (s.x..s.x+s.w).contains(&x)&&(s.y..s.y+s.h).contains(&y){self.keyboard_sel=i;self.key_activate();return Outcome::Changed;}}return Outcome::None;}
@@ -455,12 +622,12 @@ impl Hub{
 struct Palette{panel:Color,line:Color,muted:Color,text:Color,accent:Color,accent_text:Color,locked:Color,track:Color,icon_radius:f32}
 impl Palette{fn new(t:&Panel)->Self{Self{panel:t.tab,line:t.divider,muted:t.muted,text:t.text,accent:t.accent,accent_text:t.accent_text,locked:t.locked_icon,track:t.track,icon_radius:t.icon_radius}}}
 #[cfg(windows)]
-fn paint_background(c:&mut Canvas,t:&Panel){
+fn paint_background(c:&mut Canvas,t:&Panel,opaque:bool){
     let pack=|v:Color|(u32::from(v.r)<<16)|(u32::from(v.g)<<8)|u32::from(v.b);
-    if t.background.from==t.background.to{let v=t.background.from;c.px().fill(pack(v));c.mask.fill(v.a);return;}
+    if t.background.from==t.background.to{let v=t.background.from;c.px().fill(pack(v));c.mask.fill(if opaque{255}else{v.a});return;}
     let (w,h)=(c.w as usize,c.h as usize);
     let sample=t.background.sampler(0.,0.,w as f32,h as f32);
-    for y in 0..h{for x in 0..w{let i=y*w+x;let v=sample(x as f32+0.5,y as f32+0.5);c.px()[i]=pack(v);c.mask[i]=v.a;}}
+    for y in 0..h{for x in 0..w{let i=y*w+x;let v=sample(x as f32+0.5,y as f32+0.5);c.px()[i]=pack(v);c.mask[i]=if opaque{255}else{v.a};}}
 }
 // Stroke and fill coverage rasterized directly from the two supplied HTML SVG symbols.
 // 96x96 per layer; native Canvas composites the original masks using the UI palette.
@@ -486,10 +653,10 @@ fn tier_color(g:usize)->Color{super::trophy_color(g)}
 struct Paint{c:Canvas,g:Geometry,p:Palette,body:Font,strong:Font}
 #[cfg(windows)]
 impl Paint{
-    fn rect(&mut self,x:f32,y:f32,w:f32,h:f32,r:f32,col:Color){let g=self.g;self.c.rrect(g.x+x*g.s,g.y+y*g.s,w*g.s,h*g.s,r*g.s,col);}
-    fn text(&mut self,t:&str,x:f32,y:f32,w:f32,h:f32,size:f32,col:Color,bold:bool,flags:u32){let g=self.g;self.c.text(t,g.x+x*g.s,g.y+y*g.s,w*g.s,h*g.s,size*g.s,if bold{&self.strong}else{&self.body},col,LINE|flags);}
+    fn rect(&mut self,x:f32,y:f32,w:f32,h:f32,r:f32,col:Color){let g=self.g;self.c.rrect(g.x+x*g.sx,g.y+y*g.s,w*g.sx,h*g.s,r*g.s,col);}
+    fn text(&mut self,t:&str,x:f32,y:f32,w:f32,h:f32,size:f32,col:Color,bold:bool,flags:u32){let g=self.g;self.c.text(t,g.x+x*g.sx,g.y+y*g.s,w*g.sx,h*g.s,size*g.s,if bold{&self.strong}else{&self.body},col,LINE|flags);}
     fn glyph(&mut self,id:usize,x:f32,y:f32,size:f32,col:Color,fill:u8){
-        let g=self.g;let (x,y,sz)=(g.x+x*g.s,g.y+y*g.s,size*g.s);
+        let g=self.g;let (x,y,sz)=(g.x+x*g.sx,g.y+y*g.s,size*g.s);
         if sz<=0.0{return;}
         for layer in [1usize,0usize]{
             if layer==1&&fill==0{continue;}
@@ -504,10 +671,15 @@ impl Paint{
             });
         }
     }
-    fn art(&mut self,icons:&[Option<Icon>],id:usize,x:f32,y:f32,size:f32,earned:bool){let g=self.g;let r=self.p.icon_radius;self.rect(x,y,size,size,r,self.p.panel);if let Some(Some(icon))=icons.get(id){self.c.image(icon,g.x+x*g.s,g.y+y*g.s,size*g.s,r*g.s,(!earned).then_some(self.p.locked));}else{self.glyph(TROPHY,x+size*0.2,y+size*0.2,size*0.6,if id==PLATINUM{tier_color(0)}else{self.p.muted},0);}}
+    fn art(&mut self,icons:&[Option<Icon>],id:usize,x:f32,y:f32,size:f32,earned:bool){let g=self.g;let r=self.p.icon_radius;
+        self.c.rrect(g.x+x*g.sx,g.y+y*g.s,size*g.s,size*g.s,r*g.s,self.p.panel);
+        if let Some(Some(icon))=icons.get(id){self.c.image(icon,g.x+x*g.sx,g.y+y*g.s,size*g.s,r*g.s,(!earned).then_some(self.p.locked));}
+        else{self.glyph(TROPHY,x+size*0.2*g.s/g.sx,y+size*0.2,size*0.6,if id==PLATINUM{tier_color(0)}else{self.p.muted},0);}
+    }
     fn medal(&mut self,id:usize,x:f32,y:f32){let col=tier_color(grade(id));self.glyph(TROPHY,x,y+3.5,19.0,col,26);self.text(grade_name(grade(id)),x+26.,y,72.,26.,13.,col,false,0);}
     fn pin(&mut self,x:f32,y:f32,on:bool){let col=if on{self.p.accent}else{self.p.muted};self.glyph(PIN,x,y,19.,col,if on{51}else{0});}
     fn stat(&mut self,kind:usize,value:&str,label:&str,x:f32,ps:bool){let accent=self.p.accent;let fg=self.p.text;let muted=self.p.muted;
+        if !self.g.native{
         if !ps{let g=self.g;self.c.ring(g.x+(x+12.5)*g.s,g.y+224.5*g.s,12.5*g.s,1.0*g.s,accent);}
         if kind==7{self.text("G",x,212.,25.,25.,13.,accent,true,DT_CENTER);}else{let pad=if ps{1.}else{4.};self.glyph(kind,x+pad,212.+pad,25.-2.*pad,accent,0);}
         if let Some((v,total))=value.split_once(" / "){
@@ -515,6 +687,17 @@ impl Paint{
             self.text(v,x+35.,199.,w,31.,23.,fg,true,0);self.text(&format!("/ {total}"),x+35.+w,205.,125.,24.,14.,muted,false,0);
         }else{self.text(value,x+35.,199.,135.,31.,23.,fg,true,0);}
         self.text(label,x+35.,229.,150.,20.,12.,muted,false,0);
+            return;
+        }
+        if !ps{let g=self.g;self.c.ring(g.x+x*g.sx+12.5*g.s,g.y+224.5*g.s,12.5*g.s,1.0*g.s,accent);}
+        if kind==7{self.text("G",x,212.,25.*self.g.s/self.g.sx,25.,13.,accent,true,DT_CENTER);}else{let pad=if ps{1.}else{4.};self.glyph(kind,x+pad*self.g.s/self.g.sx,212.+pad,25.-2.*pad,accent,0);}
+        let value_size=if self.g.native{27.}else{23.};
+        let label_size=if self.g.native{15.}else{12.};
+        if let Some((v,total))=value.split_once(" / "){
+            let w=(v.chars().count() as f32*value_size*0.58+4.0)*self.g.s/self.g.sx;
+            self.text(v,x+35.,197.,w,35.,value_size,fg,true,0);self.text(&format!("/ {total}"),x+35.+w,205.,100.,24.,if self.g.native{16.}else{14.},muted,false,0);
+        }else{self.text(value,x+35.,197.,145.,35.,value_size,fg,true,0);}
+        self.text(label,x+35.,231.,150.,22.,label_size,muted,false,0);
     }
 
 }
@@ -530,7 +713,7 @@ pub fn sidebar_button(c:&mut Canvas,s:f32,ps:bool,controller:bool,theme:&Theme){
 
 // Align the first navigation prompt with the dashboard content grid, independent of drawer side.
 pub(crate) fn nav_scale_for(g:Geometry,s:f32)->f32{s.min(g.w as f32/PANEL_W).min(g.h as f32/40.0).max(0.01)}
-pub(crate) fn nav_offset(g:Geometry,s:f32)->f32{(g.x+LEFT*g.s)/s-16.0}
+pub(crate) fn nav_offset(g:Geometry,s:f32)->f32{(g.x+LEFT*g.sx)/s-16.0}
 pub fn nav_hit(g:Geometry,s:f32,p:&crate::settings::Preferences,controller:bool,x:f32,y:f32)->Option<super::NavTarget>{
     let s=nav_scale_for(g,s);super::nav_target(p,controller,x/s-nav_offset(g,s),y/s)
 }
@@ -584,7 +767,7 @@ fn blend_panel(n:u32,w:u32,alpha:u32,mix:u32)->u32{
 }
 
 #[cfg(windows)]
-fn focus_outline(a:&mut Paint,x:f32,y:f32,w:f32,h:f32,col:Color){let g=a.g;a.c.outline(g.x+x*g.s,g.y+y*g.s,w*g.s,h*g.s,(2.*g.s).max(1.),col);}
+fn focus_outline(a:&mut Paint,x:f32,y:f32,w:f32,h:f32,col:Color){let g=a.g;a.c.outline(g.x+x*g.sx,g.y+y*g.s,w*g.sx,h*g.s,(2.*g.s).max(1.),col);}
 fn key_mix(a:Color,b:Color,weight:u8)->Color{
     let mix=|x:u8,y:u8|((u32::from(x)*(255-u32::from(weight))+u32::from(y)*u32::from(weight)+127)/255) as u8;
     Color{r:mix(a.r,b.r),g:mix(a.g,b.g),b:mix(a.b,b.b),a:255}
@@ -720,8 +903,8 @@ fn key_prompt_adaptive(label:&str,background:Color)->Option<&'static Icon>{
 #[cfg(windows)]
 fn key_badge(a:&mut Paint,label:&str,x:f32,y:f32,w:f32,h:f32,bg:Color,fg:Color){
     if let Some(icon)=key_prompt_adaptive(label,bg){
-        let g=a.g;let sz=w.min(h+6.);let left=x+(w-sz)/2.;let top=y+(h-sz)/2.;
-        a.c.image(icon,g.x+left*g.s,g.y+top*g.s,sz*g.s,0.,None);
+        let g=a.g;let sz=w.min(h+6.);let left=g.x+x*g.sx+(w*g.sx-sz*g.s)/2.;let top=y+(h-sz)/2.;
+        a.c.image(icon,left,g.y+top*g.s,sz*g.s,0.,None);
     }else{a.rect(x,y,w,h,4.,bg);a.text(label,x,y,w,h,11.,fg,true,DT_CENTER);}
 }
 pub(crate) fn footer_buttons(style:KeyboardStyle)->(&'static str,&'static str){if style.ps_buttons(){("✕","○")}else{("A","B")}}
@@ -781,19 +964,30 @@ fn draw_keyboard(a:&mut Paint,hub:&Hub,t:&Panel,ps:bool){
     a.text(tr("Cancel","Cancelar"),fx+174.,fy,96.,22.,13.,palette.muted,false,0);
 }
 
+pub fn pause_platform(device:u8,prompt_mode:usize,fallback_ps:bool)->bool{pause_layout_r38::pause_platform(device,prompt_mode,fallback_ps)}
+pub const COMMUNITY_URL:&str=pause_layout_r38::COMMUNITY_URL;
 #[cfg(windows)]
 pub fn render(hub:&Hub,p:&Progress,icons:&[Option<Icon>],ps:bool,g:Geometry,_can_type:bool,prefs:&crate::settings::Preferences,controller_hint:bool,theme:&Theme,nav_scale:f32)->Option<Canvas>{
     if g.s<0.3{return None;}
+    if g.native{return pause_hub_r38::render(hub,p,icons,ps,g,controller_hint);}
     let t=&theme.panel;let pal=Palette::new(t);let mut c=Canvas::new(g.w,g.h)?;
-    paint_background(&mut c,t);
+    paint_background(&mut c,t,g.native);
     let mut a=Paint{c,g,p:pal,body:theme.fonts.body.clone(),strong:theme.fonts.strong.clone()};
     let (panel,line,muted,fg,accent)=(a.p.panel,a.p.line,a.p.muted,a.p.text,a.p.accent);
     let dy=if ps{62.0}else{0.0};
-    // Exactly the existing three-tab strip, aligned with the title margin.
-    let ns=nav_scale_for(g,nav_scale);let nx=nav_offset(g,ns);
-    super::navigation_at(&mut a.c,ns,nx,controller_hint,prefs,1,theme);
-    a.text("Grand Theft Auto VI",LEFT,100.,700.,24.,13.,muted,false,0);
-    a.c.text(title(ps),g.x+LEFT*g.s,g.y+123.*g.s,830.*g.s,54.*g.s,36.*g.s,&theme.fonts.title,t.title,LINE);
+    // Only the conventional Hub has access to the sidebar navigation.
+    if !g.native{
+        let ns=nav_scale_for(g,nav_scale);let nx=nav_offset(g,ns);
+        super::navigation_at(&mut a.c,ns,nx,controller_hint,prefs,1,theme);
+        a.text("Grand Theft Auto VI",LEFT,100.,700.,24.,13.,muted,false,0);
+    }
+    let (ty,th,ts)=if g.native{(52.,78.,48.)}else{(123.,54.,36.)};
+    // A wider original Meritline page, not a clone of the host Settings UI.
+    a.c.text(title(ps),g.x+LEFT*g.sx,g.y+ty*g.s,830.*g.sx,th*g.s,ts*g.s,&theme.fonts.title,t.title,LINE);
+    if g.native{
+        a.rect(LEFT,151.,1240.,1.,0.,line);
+        a.rect(LEFT,151.,72.,3.,1.,accent);
+    }
     let(n,score)=p.unlocked();let earned=n+usize::from(ps&&n==LIST.len());let total=LIST.len()+usize::from(ps);
     // HUB19: render the entire playtime block only for a verified native sample.
     let played=hub.playtime_display();
@@ -805,7 +999,7 @@ pub fn render(hub:&Hub,p:&Progress,icons:&[Option<Icon>],ps:bool,g:Geometry,_can
     let ly=if ps{189.}else{192.};a.rect(1020.,ly,1.,103.,0.,line);a.text(if ps{tr("Latest trophy","Último troféu")}else{tr("Latest achievement","Última conquista")},1049.,ly,291.,19.,12.,muted,false,0);
     if let Some(id)=(0..LIST.len()+usize::from(ps)).filter(|&i|observed(p,i)>0).max_by_key(|&i|observed(p,i)){let(name,pts,desc)=details(id);a.art(icons,id,1049.,ly+38.,48.,true);a.text(&name,1110.,ly+28.,230.,23.,15.,fg,true,0);a.text(&desc,1110.,ly+52.,230.,20.,13.,muted,false,0);if ps{a.medal(id,1110.,ly+73.);}else{a.text(&format!("{pts} G"),1110.,ly+73.,230.,20.,13.,accent,false,0);}}else{a.text(tr("No achievements detected yet","Nenhuma conquista detectada"),1049.,ly+32.,291.,32.,13.,muted,false,0);}
     let tabs=[(Filter::All,100.,52.,if ps{tr("All","Todos")}else{tr("All","Todas")}),(Filter::Done,166.,119.,if ps{tr("Unlocked","Desbloqueados")}else{tr("Unlocked","Desbloqueadas")}),(Filter::Locked,300.,106.,if ps{tr("Locked","Bloqueados")}else{tr("Locked","Bloqueadas")}),(Filter::Pinned,421.,95.,if ps{tr("Pinned","Fixados")}else{tr("Pinned","Fixadas")})];
-    for(f,x,w,l)in tabs{a.text(l,x,318.+dy,w,50.,14.,if hub.filter==f{fg}else{muted},false,0);if hub.filter==f{let width=(l.chars().count() as f32*7.0).min(w);a.rect(x,367.+dy,width,2.,0.,accent);}}
+    for(f,x,w,l)in tabs{a.text(l,x,318.+dy,w,50.,if g.native{16.}else{14.},if hub.filter==f{fg}else{muted},false,0);if hub.filter==f{let width=(l.chars().count() as f32*7.0).min(w);a.rect(x,367.+dy,width,2.,0.,accent);}}
     a.rect(991.,322.+dy,211.,34.,4.,line);a.rect(992.,323.+dy,209.,32.,3.,panel);a.glyph(SEARCH,1001.,331.+dy,16.,muted,0);
     let q=if hub.query.is_empty(){(if ps{tr("Search trophy","Buscar troféu")}else{tr("Search achievement","Buscar conquista")}).to_owned()}else{hub.query.clone()};
     a.text(&format!("{}{}",q,if hub.editing{" |"}else{""}),1025.,323.+dy,171.,32.,12.,if hub.editing{accent}else{muted},false,0);
@@ -816,23 +1010,47 @@ pub fn render(hub:&Hub,p:&Progress,icons:&[Option<Icon>],ps:bool,g:Geometry,_can
         for(slot,&id)in ids.iter().take(2).enumerate(){let x=LEFT+slot as f32*626.;let y=425.+dy;let(n,pts,d)=details(id);a.rect(x,y,614.,76.,5.,line);a.rect(x+1.,y+1.,612.,74.,4.,panel);a.art(icons,id,x+13.,y+14.,48.,done(p,id));a.text(&n,x+75.,y+10.,380.,25.,15.,fg,true,0);a.text(&d,x+75.,y+35.,380.,24.,13.,muted,false,0);if ps{a.medal(id,x+468.,y+25.);}else{a.text(&format!("{pts} G"),x+482.,y+25.,68.,26.,13.,if done(p,id){accent}else{muted},false,DT_RIGHT);}a.pin(x+578.,y+28.,true);}}
     let top=hub.row_top(ps);let items=hub.items(p,ps);let per=hub.per_page(ps);let pages=items.len().div_ceil(per).max(1);let page=hub.page.min(pages-1);let sel=hub.selected.min(items.len().saturating_sub(page*per).min(per).saturating_sub(1));
     let section=match hub.filter{Filter::All=>if ps{tr("All trophies","Todos os troféus")}else{tr("All achievements","Todas as conquistas")},Filter::Done=>if ps{tr("Unlocked","Desbloqueados")}else{tr("Unlocked","Desbloqueadas")},Filter::Locked=>if ps{tr("Locked","Bloqueados")}else{tr("Locked","Bloqueadas")},Filter::Pinned=>if ps{tr("Pinned","Fixados")}else{tr("Pinned","Fixadas")}};
-    a.text(section,LEFT,top-34.,850.,30.,15.,fg,true,0);a.text(&items.len().to_string(),1190.,top-34.,150.,30.,12.,muted,false,DT_RIGHT);
+    a.text(section,LEFT,top-34.,850.,30.,if g.native{18.}else{15.},fg,true,0);a.text(&items.len().to_string(),1190.,top-34.,150.,30.,if g.native{15.}else{12.},muted,false,DT_RIGHT);
     if items.is_empty(){a.text(tr("No results","Nenhum resultado"),LEFT,top,1240.,54.,14.,muted,false,0);}
     for(slot,&id)in items.iter().skip(page*per).take(per).enumerate(){let y=top+slot as f32*78.;let earned=done(p,id);let(n,pts,d)=details(id);
         let selected=slot==sel&&hub.focus==Focus::Rows;
-        if selected{a.c.fill(g.x+LEFT*g.s,g.y+y*g.s,1240.*g.s,77.*g.s,t.selection_radius*g.s,&t.selection);}
+        if selected{a.c.fill(g.x+LEFT*g.sx,g.y+y*g.s,1240.*g.sx,77.*g.s,t.selection_radius*g.s,&t.selection);
+            if g.native{a.rect(LEFT,y+8.,3.,61.,1.,accent);}}
         let row_fg=if selected{t.selection_text}else{fg};let row_muted=if selected{t.selection_muted}else{muted};
-        a.art(icons,id,LEFT+4.,y+15.,48.,earned);a.text(&n,LEFT+66.,y+13.,if ps{825.}else{900.},22.,15.,row_fg,true,0);a.text(&d,LEFT+66.,y+37.,if ps{825.}else{900.},22.,13.,row_muted,false,0);
+        let (art,art_y,txt,nsize,dsize)=if g.native{(56.,11.,LEFT+77.,19.,15.)}else{(48.,15.,LEFT+66.,15.,13.)};
+        if g.native{
+            a.art(icons,id,LEFT+7.,y+art_y,art,earned);a.text(&n,txt,y+9.,if ps{810.}else{895.},30.,nsize,row_fg,true,0);a.text(&d,txt,y+38.,if ps{810.}else{895.},24.,dsize,row_muted,false,0);
+        }else{
+            a.art(icons,id,LEFT+4.,y+15.,48.,earned);a.text(&n,LEFT+66.,y+13.,if ps{825.}else{900.},22.,15.,row_fg,true,0);a.text(&d,LEFT+66.,y+37.,if ps{825.}else{900.},22.,13.,row_muted,false,0);
+        }
         let status=if earned{if ps{tr("Unlocked","Desbloqueado")}else{tr("Unlocked","Desbloqueada")}}else if ps{tr("Locked","Bloqueado")}else{tr("Locked","Bloqueada")};
         let status_x=if ps{1048.}else{1094.};let status_col=if earned{a.p.accent_text}else{row_muted};
         let has_detail=earned||(id<LIST.len()&&p.items[id].pct>0);let cy=y+if has_detail{29.0}else{39.0};
-        a.glyph(if earned{CHECK}else{LOCK},status_x,cy-7.5,15.,status_col,0);a.text(status,status_x+22.,cy-12.5,109.,25.,12.,status_col,false,0);
-        if earned{a.text(&date_utc(observed(p,id)),status_x,y+43.,133.,16.,10.,row_muted,false,0);}else if id<LIST.len()&&p.items[id].pct>0{a.text(&format!("{}%",p.items[id].pct),status_x+22.,y+43.,100.,16.,11.,row_muted,false,0);}
+        a.glyph(if earned{CHECK}else{LOCK},status_x,cy-7.5,15.,status_col,0);a.text(status,status_x+22.,cy-12.5,109.,25.,if g.native{14.}else{12.},status_col,false,0);
+        if earned{a.text(&date_utc(observed(p,id)),status_x,y+43.,133.,18.,if g.native{12.}else{10.},row_muted,false,0);}else if id<LIST.len()&&p.items[id].pct>0{a.text(&format!("{}%",p.items[id].pct),status_x+22.,y+43.,100.,16.,11.,row_muted,false,0);}
         if ps{a.medal(id,1187.,y+26.);}else{a.text(&format!("{pts} G"),1240.,y+24.,48.,30.,13.,if earned{a.p.accent_text}else{row_muted},false,DT_RIGHT);}a.pin(1309.5,y+29.5,hub.pins.contains(&id));a.rect(LEFT,y+77.,1240.,1.,0.,line);
     }
-    a.text(&format!("{} / {}",page+1,pages),660.,1020.,120.,40.,13.,fg,false,DT_CENTER);
+    if g.native&&!hub.editing{
+        let (prev,next)=if controller_hint{
+            if hub.keyboard_style.ps_buttons(){("L1","R1")}else{("LB","RB")}
+        }else{("PgUp","PgDn")};
+        key_badge(&mut a,prev,651.,1025.,47.,28.,panel,fg);
+        key_badge(&mut a,next,742.,1025.,47.,28.,panel,fg);
+        a.text(&format!("{} / {}",page+1,pages),699.,1020.,43.,40.,15.,fg,false,DT_CENTER);
+    }else{a.text(&format!("{} / {}",page+1,pages),660.,1020.,120.,40.,if g.native{16.}else{13.},fg,false,DT_CENTER);}
+    if g.native&&!hub.editing{
+        // Context-aware prompt for the original Hub action, and a clear
+        // return affordance. Keep the controllers' existing glyph set.
+        let (select,back)=footer_buttons(hub.keyboard_style);
+        let label=if matches!(hub.focus,Focus::Rows|Focus::Pinned(_)){tr("Pin","Fixar")}else{tr("Select","Selecionar")};
+        let (select,back)=if controller_hint{(select,back)}else{("Enter","Esc")};
+        key_badge(&mut a,select,1035.,1025.,32.,28.,panel,fg);
+        a.text(label,1073.,1024.,136.,32.,15.,fg,true,0);
+        key_badge(&mut a,back,1220.,1025.,32.,28.,panel,fg);
+        a.text(tr("Back","Voltar"),1258.,1024.,82.,32.,15.,fg,true,0);
+    }
     if hub.save_error{a.text(tr("Could not save pins","Não foi possível salvar fixadas"),LEFT,1024.,520.,32.,12.,muted,false,0);}
-    if !hub.editing{let rect=match hub.focus{Focus::Toolbar(i)=>Some(toolbar_rect(i,ps)),Focus::Pinned(i)=>Some((LEFT+i as f32*626.,425.+dy,614.,76.)),Focus::Footer(_)=>Some((660.,1025.,120.,30.)),Focus::Rows=>None};if let Some((x,y,w,h))=rect{focus_outline(&mut a,x,y,w,h,t.accent);}}
+    if !hub.editing{let rect=match hub.focus{Focus::Toolbar(i)=>Some(toolbar_rect(i,ps)),Focus::Pinned(i)=>Some((LEFT+i as f32*626.,425.+dy,614.,76.)),Focus::Footer(_)=>Some(if g.native{(650.,1023.,140.,32.)}else{(660.,1025.,120.,30.)}),Focus::Rows=>None};if let Some((x,y,w,h))=rect{focus_outline(&mut a,x,y,w,h,t.accent);}}
     if hub.editing{draw_keyboard(&mut a,hub,t,ps);}
     a.c.finish();Some(a.c)
 }
@@ -840,6 +1058,52 @@ pub fn render(hub:&Hub,p:&Progress,icons:&[Option<Icon>],ps:bool,g:Geometry,_can
 #[cfg(test)]mod tests{
  use super::*;
  use crate::theme::Theme;
+ #[test]fn separate_pause_and_sidebar_views_share_only_data(){
+    let mut sidebar=Hub::open(std::env::temp_dir().join("meritline-r35-view-test"));
+    let mut pause=Hub::open(std::env::temp_dir().join("meritline-r35-view-test"));
+    sidebar.query="sidebar".into();sidebar.filter=Filter::Locked;sidebar.page=3;
+    sidebar.pins.clear();sidebar.pins.insert(2);sidebar.playtime.total=Some(120_000);
+    sidebar.swap_view(&mut pause);
+    assert!(sidebar.query.is_empty());assert!(sidebar.filter==Filter::All);assert_eq!(sidebar.page,0);
+    assert!(sidebar.pins.contains(&2));assert_eq!(sidebar.playtime.total,Some(120_000));
+    sidebar.query="pause".into();sidebar.filter=Filter::Done;sidebar.pins.insert(4);
+    sidebar.playtime.total=Some(240_000);
+    sidebar.swap_view(&mut pause);
+    assert_eq!(sidebar.query,"sidebar");assert!(sidebar.filter==Filter::Locked);assert_eq!(sidebar.page,3);
+    assert!(sidebar.pins.contains(&4));assert_eq!(sidebar.playtime.total,Some(240_000));
+    sidebar.swap_view(&mut pause);
+    assert_eq!(sidebar.query,"pause");assert!(sidebar.filter==Filter::Done);
+ }
+ #[test]fn pause_page_mode_does_not_open_hidden_forms(){
+    let p=Progress::new();
+    let path=std::env::temp_dir().join("meritline-r38-test-no-write");
+    let mut h=Hub::open_pause(path.clone());
+    let mut side=Hub::open(path);
+    h.pins.clear();h.leave();
+    for _ in 0..8{h.action(Action::Down,&p,false,false);}
+    assert_eq!((h.page,h.selected),(1,0));
+    assert!(h.action(Action::Search,&p,false,false)==Outcome::None);
+    assert!(h.action(Action::Sort,&p,false,false)==Outcome::None);
+    assert!(!h.editing);assert!(h.query.is_empty());
+    h.action(Action::Right,&p,false,false);assert_eq!(h.filter,Filter::Done);
+    for _ in 0..3{h.action(Action::Right,&p,false,false);}
+    assert_eq!(h.pause_tab_index(),Some(4));
+    assert_eq!(h.action(Action::Pin,&p,false,false),Outcome::OpenSupport);
+    assert_eq!(h.action(Action::Down,&p,false,false),Outcome::Changed);
+    assert_eq!(h.pause_community_selection(),Some(1));
+    assert_eq!(h.action(Action::Pin,&p,false,false),Outcome::None);
+    assert_eq!(h.click(1300.,380.,&p,false,false),Outcome::None);
+    assert_eq!(h.action(Action::Down,&p,false,false),Outcome::Changed);
+    assert_eq!(h.pause_community_selection(),Some(2));
+    assert_eq!(h.action(Action::Down,&p,false,false),Outcome::None);
+    assert_eq!(h.click(100.,250.,&p,false,false),Outcome::Changed);
+    assert_eq!(h.pause_community_selection(),Some(0));
+    assert_eq!(h.click(1300.,380.,&p,false,false),Outcome::OpenSupport);
+    assert_eq!(h.click(820.,116.,&p,false,false),Outcome::None);
+    h.action(Action::Right,&p,false,false);assert_eq!(h.pause_tab_index(),Some(0));
+    h.swap_view(&mut side);assert!(!h.pause_page);assert!(side.pause_page);
+    h.action(Action::Search,&p,false,false);assert!(h.editing);
+ }
  #[test]fn playtime_hidden_until_verified(){
     let mut h=Hub::open(std::env::temp_dir().join("meritline-hub-no-write-test"));
     assert_eq!(h.playtime_display(),None);
@@ -899,11 +1163,22 @@ pub fn render(hub:&Hub,p:&Progress,icons:&[Option<Icon>],ps:bool,g:Geometry,_can
  #[test]fn keyboard_action_geometry(){for style in [KeyboardStyle::Xbox,KeyboardStyle::Ps4,KeyboardStyle::Ps5]{let slots=keyboard_slots(style,false,false);let f=keyboard_frame(style);for (i,a) in slots.iter().enumerate(){assert!(a.x>=f.x&&a.y>=f.y&&a.x+a.w<=f.x+f.w&&a.y+a.h<=f.y+f.h-39.);for b in slots.iter().skip(i+1){assert!((a.x+a.w<=b.x+0.01)||(b.x+b.w<=a.x+0.01)||(a.y+a.h<=b.y+0.01)||(b.y+b.h<=a.y+0.01));}}assert_eq!(slots.iter().filter(|s|s.key==Key::CursorLeft).count(),1);let mut visited=std::collections::BTreeSet::from([0usize]);for _ in 0..slots.len(){for i in visited.clone(){for a in [Action::Up,Action::Down,Action::Left,Action::Right]{visited.insert(next_key(&slots,i,a));}}}assert_eq!(visited.len(),slots.len());}}
  #[test]fn focus_reaches_footer(){let p=Progress::new();let mut h=Hub::open(std::env::temp_dir().join("meritline-hub-no-write-test"));h.pins.clear();h.leave();h.action(Action::Down,&p,false,false);assert_eq!(h.focus,Focus::Rows);for _ in 0..h.per_page(false){h.action(Action::Down,&p,false,false);}assert_eq!(h.focus,Focus::Footer(1));h.action(Action::Pin,&p,false,false);assert_eq!(h.page,1);h.action(Action::Up,&p,false,false);assert_eq!(h.focus,Focus::Rows);}
  #[test]fn transition_blend_endpoints(){assert_eq!(blend_panel(0xff112233,0xff445566,255,0),0xff112233);assert_eq!(blend_panel(0xff112233,0xff445566,255,255),0xff445566);assert_eq!(blend_panel(0xffffffff,0xff445566,128,0),0x80808080);}
- #[test]fn shared_nav_hit(){let mut p=crate::settings::Preferences::default();for (w,h) in [(1920.,1080.),(1280.,720.),(2560.,1080.),(3840.,2160.)]{let g=Geometry::new(w,h);for right in [false,true]{p.right_side=right;let s=nav_scale_for(g,g.s);let start=(nav_offset(g,s)+16.0)*s;assert!((start-(g.x+LEFT*g.s)).abs()<0.01);let x=start+4.0*s;assert_eq!(nav_hit(g,s,&p,true,x,20.0*s),Some(super::super::NavTarget::Previous));}}}
+ #[test]fn shared_nav_hit(){let mut p=crate::settings::Preferences::default();for (w,h) in [(1920.,1080.),(1280.,720.),(2560.,1080.),(3840.,2160.)]{let g=Geometry::new(w,h);for right in [false,true]{p.right_side=right;let s=nav_scale_for(g,g.s);let start=(nav_offset(g,s)+16.0)*s;assert!((start-(g.x+LEFT*g.sx)).abs()<0.01);let x=start+4.0*s;assert_eq!(nav_hit(g,s,&p,true,x,20.0*s),Some(super::super::NavTarget::Previous));}}}
  #[test]fn theme_palette_matches_drawer(){let mut theme=Theme::builtin();theme.panel.accent=Color{r:19,g:23,b:89,a:255};let p=Palette::new(&theme.panel);assert_eq!(p.accent,theme.panel.accent);assert_eq!(p.track,theme.panel.track);assert_eq!(p.panel,theme.panel.tab);assert_eq!(p.text,theme.panel.text);assert_eq!(tier_color(2),super::super::trophy_color(2));}
  #[test]fn opacity_scaling(){assert_eq!(scale_pixel(0xff804020,128),0x80402010);assert_eq!(scale_pixel(0xff804020,255),0xff804020);}
  #[test]fn utc(){assert_eq!(date_utc(1),"1970-01-01 00:00 UTC");assert_eq!(date_utc(1704067200),"2024-01-01 00:00 UTC");}
  #[test]fn search_fold(){assert_eq!(fold("Conclua a missão"),"conclua a missao");}
+ #[test]fn native_page_geometry(){
+    for (w,h) in [(1920.,1080.),(1280.,720.),(2560.,1440.),(3840.,2160.),(2560.,1080.),(1024.,768.)] {
+        let g=Geometry::for_session(w,h,true);
+        assert!(g.native&&g.sx>=g.s-0.0001);
+        assert!(g.x+RIGHT*g.sx<=g.w as f32+0.001);
+        assert!(g.x+LEFT*g.sx>=0.);
+        let (x,y)=g.point(g.x+1094.*g.sx,g.y+477.*g.s);
+        assert!((x-1094.).abs()<0.02&&(y-477.).abs()<0.02);
+        let legacy=Geometry::for_session(w,h,false);assert_eq!(legacy.s,legacy.sx);
+    }
+ }
  #[test]fn dimensions(){let g=Geometry::new(1920.,1080.);let (x,y)=g.point(g.x+100.*g.s,g.y+50.*g.s);assert!((x-100.).abs()<0.01&&(y-50.).abs()<0.01);}
  #[test]fn rows_fit(){for ps in [false,true]{let mut h=Hub::open(std::env::temp_dir().join("meritline-hub-no-write-test"));h.pins.clear();for pinned in [false,true]{if pinned{h.pins.insert(0);}assert!(h.row_top(ps)+78.0*h.per_page(ps) as f32<=1015.0);assert!(h.per_page(ps)>0);}}}
  #[test]fn masks_present(){assert_eq!(ICON_MASKS.len(),14*96*96);for i in 0..7{assert!(ICON_MASKS[i*2*96*96..(i*2+1)*96*96].iter().any(|&x|x>0));}}

@@ -28,6 +28,61 @@ fn report_counts(){
     log(&format!("input lock: blocked calls key={key} raw={raw} xinput={pad} messages={msg} sdl_button={button} sdl_axis={axis}; unfiltered_raw_hid={hid}"));
 }
 static GAME:AtomicUsize=AtomicUsize::new(0);
+// R35: host-only physical confirm interception. The overlay reads its
+// own unmodified input, and the other host controls remain untouched.
+static NATIVE_WINDOW:AtomicUsize=AtomicUsize::new(0);
+static NATIVE_ARMED:AtomicBool=AtomicBool::new(false);
+static NATIVE_OVERLAY:AtomicBool=AtomicBool::new(false);
+static CONFIRM_EDGES:AtomicUsize=AtomicUsize::new(0);
+static CONFIRM_PADS:[AtomicUsize;4]=[AtomicUsize::new(0),AtomicUsize::new(0),AtomicUsize::new(0),AtomicUsize::new(0)];
+static CONFIRM_SDL:AtomicUsize=AtomicUsize::new(0);
+static CONFIRM_MOUSE:AtomicUsize=AtomicUsize::new(0);
+static CONFIRM_ENTER:AtomicUsize=AtomicUsize::new(0);
+static SDL_MOUSE:AtomicUsize=AtomicUsize::new(0);
+static SDL_EVENT:AtomicUsize=AtomicUsize::new(0);
+static DESKTOP_SCAN:AtomicBool=AtomicBool::new(false);
+static CONFIRM_SDL_OWNER:AtomicUsize=AtomicUsize::new(0);
+pub(super) fn native_context(window:HANDLE,armed:bool,overlay:bool){
+    NATIVE_WINDOW.store(window as usize,Ordering::Release);
+    NATIVE_ARMED.store(armed&&installed(),Ordering::Release);
+    NATIVE_OVERLAY.store(overlay&&installed(),Ordering::Release);
+}
+// These are verified host controller paths, not global input hooks.
+// Retained native Hub sessions also keep the background game neutral,
+// while other apps and our overlay still receive their own input.
+fn controller_gate()->bool{
+    active() || (NATIVE_OVERLAY.load(Ordering::Acquire)&&NATIVE_WINDOW.load(Ordering::Acquire)!=0)
+}
+fn native_foreground()->bool{
+    let w=NATIVE_WINDOW.load(Ordering::Acquire);
+    w!=0 && unsafe{GetForegroundWindow()} as usize==w
+}
+// 0=up, 1=forwarded down, 2=captured down. A held press cannot
+// become a new activation just because the focus changes.
+fn confirm_sample(state:&AtomicUsize,down:bool,kind:usize,source:&str)->bool{
+    if !down{state.store(0,Ordering::Release);return false;}
+    let known=NATIVE_WINDOW.load(Ordering::Acquire)!=0;
+    let old=state.load(Ordering::Acquire);
+    // A button already captured in the game stays captured until release,
+    // even if foreground changes before the controller reports that release.
+    if old!=0{return old==2&&known;}
+    if state.compare_exchange(0,1,Ordering::AcqRel,Ordering::Acquire).is_err(){
+        return state.load(Ordering::Acquire)==2&&known;
+    }
+    if !known{return false;}
+    let fg=native_foreground();
+    if NATIVE_ARMED.load(Ordering::Acquire) && CONFIRM_EDGES.fetch_add(1,Ordering::Relaxed)<128{
+        log(&format!("PAUSE06 R35 INPUT EDGE source={source} foreground={fg}"));
+    }
+    let accepted=super::pause_lifecycle::confirm_repeat(kind) ||
+        (!controller_gate() && NATIVE_ARMED.load(Ordering::Acquire) &&
+            super::pause_lifecycle::confirm_native_input(kind,source,fg));
+    if accepted{
+        state.store(2,Ordering::Release);
+        log(&format!("PAUSE06 R35 INPUT CONSUMED source={source}"));
+    }
+    accepted
+}
 static ESCAPE:AtomicBool=AtomicBool::new(false);
 static ORIG_KEY:AtomicUsize=AtomicUsize::new(0);
 static ORIG_RAW:AtomicUsize=AtomicUsize::new(0);
@@ -56,18 +111,58 @@ impl Drop for EscapeBypass {fn drop(&mut self){ESCAPE.store(false,Ordering::Rele
 pub fn escape_bypass()->EscapeBypass {ESCAPE.store(true,Ordering::Release);EscapeBypass}
 fn escape_allowed(vk:u32)->bool {vk==0x1b && ESCAPE.load(Ordering::Acquire)}
 
+// Desktop paths share the controller's edge latch and verified route.
+fn desktop_confirm(mouse:bool,down:bool,source:&str)->bool{
+    let (state,kind)=if mouse{(&CONFIRM_MOUSE,4)}else{(&CONFIRM_ENTER,3)};
+    if !native_foreground(){if !down{state.store(0,Ordering::Release);}return false;}
+    confirm_sample(state,down,kind,source)
+}
+unsafe extern "C" fn sdl_mouse(x:*mut f32,y:*mut f32)->u32{
+    let f:unsafe extern "C" fn(*mut f32,*mut f32)->u32=std::mem::transmute(SDL_MOUSE.load(Ordering::Acquire));
+    let flags=f(x,y);
+    if desktop_confirm(true,flags&1!=0,"R45L-sdl-mouse"){flags&!1}else{flags}
+}
+unsafe extern "C" fn sdl_event(event:*mut c_void)->bool{
+    let f:unsafe extern "C" fn(*mut c_void)->bool=std::mem::transmute(SDL_EVENT.load(Ordering::Acquire));
+    // SDL3 event ABI: type at 0, mouse button at 24, keyboard scancode at 24.
+    // Preserve every unrelated event and bound the number of consumed events.
+    for _ in 0..32{
+        if !f(event){return false;}
+        if event.is_null(){return true;}
+        let p=event.cast::<u8>();
+        let ty=std::ptr::read_unaligned(p.cast::<u32>());
+        let mouse=matches!(ty,0x401|0x402)&&*p.add(24)==1;
+        let enter=matches!(ty,0x300|0x301)&&matches!(std::ptr::read_unaligned(p.add(24).cast::<u32>()),40|88);
+        if !mouse&&!enter{return true;}
+        let down=matches!(ty,0x401|0x300);
+        if !desktop_confirm(mouse,down,if mouse{"R45L-sdl-event-mouse"}else{"R45L-sdl-event-enter"}){return true;}
+    }
+    false
+}
 unsafe extern "system" fn key(vk:i32)->i16 {
     let f:unsafe extern "system" fn(i32)->i16=std::mem::transmute(ORIG_KEY.load(Ordering::Acquire));
-    if active()&&!escape_allowed(vk as u32){COUNT_KEY.fetch_add(1,Ordering::Relaxed);0}else{f(vk)}
+    if active()&&!escape_allowed(vk as u32){COUNT_KEY.fetch_add(1,Ordering::Relaxed);return 0;}
+    let value=f(vk);
+    if matches!(vk,1|13)&&desktop_confirm(vk==1,value<0,if vk==1{"R45L-win-mouse"}else{"R45L-win-enter"}){0}else{value}
 }
 unsafe extern "system" fn pad(index:u32,out:*mut XINPUT_STATE)->u32 {
     let f:unsafe extern "system" fn(u32,*mut XINPUT_STATE)->u32=std::mem::transmute(ORIG_PAD.load(Ordering::Acquire));
     let r=f(index,out);
-    if r==0&&!out.is_null()&&active(){
-        COUNT_PAD.fetch_add(1,Ordering::Relaxed);
-        // A distinct packet number makes consumers notice the neutral state.
-        let packet=(*out).packet ^ 0x80000000;
-        *out=XINPUT_STATE{packet,..XINPUT_STATE::default()};
+    if r==0&&!out.is_null(){
+        if let Some(state)=CONFIRM_PADS.get(index as usize){
+            if confirm_sample(state,(*out).buttons&0x1000!=0,2,"xinput-A"){
+                (*out).buttons&=!0x1000;
+                (*out).packet^=0x40000000;
+                COUNT_PAD.fetch_add(1,Ordering::Relaxed);
+            }
+        }
+        if controller_gate(){
+            COUNT_PAD.fetch_add(1,Ordering::Relaxed);
+            let packet=(*out).packet ^ 0x80000000;
+            *out=XINPUT_STATE{packet,..XINPUT_STATE::default()};
+        }
+    }else if let Some(state)=CONFIRM_PADS.get(index as usize){
+        state.store(0,Ordering::Release);
     }
     r
 }
@@ -121,21 +216,38 @@ unsafe extern "system" fn dispatch(m:*const MSG)->isize {
 }
 unsafe extern "C" fn sdl_button(p:HANDLE,b:i32)->bool {
     let f:unsafe extern "C" fn(HANDLE,i32)->bool=std::mem::transmute(SDL_BUTTON.load(Ordering::Acquire));
-    if active(){COUNT_SDL_BUTTON.fetch_add(1,Ordering::Relaxed);false}else{f(p,b)}
+    if b==0 {
+        // SDL standard gamepad SOUTH (A / Cross). Track the active device
+        // so a second idle device cannot reset the first device's hold.
+        let down=f(p,b);
+        let dev=p as usize;
+        if dev!=0 && down{
+            let _=CONFIRM_SDL_OWNER.compare_exchange(0,dev,Ordering::AcqRel,Ordering::Acquire);
+        }
+        if dev!=0 && CONFIRM_SDL_OWNER.load(Ordering::Acquire)==dev{
+            let blocked=confirm_sample(&CONFIRM_SDL,down,2,"sdl-south");
+            if !down{let _=CONFIRM_SDL_OWNER.compare_exchange(dev,0,Ordering::AcqRel,Ordering::Acquire);}
+            if blocked||controller_gate(){COUNT_SDL_BUTTON.fetch_add(1,Ordering::Relaxed);return false;}
+        }
+        return down&&!controller_gate();
+    }
+    if controller_gate(){COUNT_SDL_BUTTON.fetch_add(1,Ordering::Relaxed);false}else{f(p,b)}
 }
 unsafe extern "C" fn sdl_axis(p:HANDLE,b:i32)->i16 {
     let f:unsafe extern "C" fn(HANDLE,i32)->i16=std::mem::transmute(SDL_AXIS.load(Ordering::Acquire));
-    if active(){COUNT_SDL_AXIS.fetch_add(1,Ordering::Relaxed);0}else{f(p,b)}
+    if controller_gate(){COUNT_SDL_AXIS.fetch_add(1,Ordering::Relaxed);0}else{f(p,b)}
 }
 unsafe extern "system" fn proc_lookup(m:HANDLE,n:*const u8)->*mut c_void {
     let f:unsafe extern "system" fn(HANDLE,*const u8)->*mut c_void=std::mem::transmute(ORIG_PROC.load(Ordering::Acquire));
     let ptr=f(m,n);
     if ptr.is_null()||n as usize<=0xffff{return ptr;}
     let name=CStr::from_ptr(n.cast()).to_bytes();
-    if name!=b"SDL_GetGamepadButton"&&name!=b"SDL_GetGamepadAxis" {return ptr;}
+    if name!=b"SDL_GetGamepadButton"&&name!=b"SDL_GetGamepadAxis"&&name!=b"SDL_GetMouseState"&&name!=b"SDL_PollEvent" {return ptr;}
     let sdl=GetModuleHandleW(wide("SDL3.dll").as_ptr());
     if sdl.is_null()||m!=sdl{return ptr;}
     match name{
+        b"SDL_GetMouseState"=>{SDL_MOUSE.store(ptr as usize,Ordering::Release);log("PAUSE06 R45L SDL mouse lookup verified");sdl_mouse as *const () as *mut c_void}
+        b"SDL_PollEvent"=>{SDL_EVENT.store(ptr as usize,Ordering::Release);log("PAUSE06 R45L SDL event lookup verified");sdl_event as *const () as *mut c_void}
         b"SDL_GetGamepadButton"=>{SDL_BUTTON.store(ptr as usize,Ordering::Release);SDL_BUTTON_HOOKED.store(true,Ordering::Release);GATE_READY.store(true,Ordering::Release);sdl_button as *const () as *mut c_void}
         b"SDL_GetGamepadAxis"=>{SDL_AXIS.store(ptr as usize,Ordering::Release);SDL_AXIS_HOOKED.store(true,Ordering::Release);GATE_READY.store(true,Ordering::Release);sdl_axis as *const () as *mut c_void}
         _=>ptr
@@ -224,7 +336,7 @@ pub unsafe fn install(){
     log(&format!("input lock: ADAPTIVE PILOT01 host={}; verifying input paths",host.name));
     let Some(pe)=Pe::open(main,host.size) else{log("input lock: invalid PE64 layout; no changes");return;};
     let Some(slots)=pe.import_slots() else{log("input lock: invalid import table; no changes");return;};
-    let spec:[(&str,&str,usize,&AtomicUsize);10]=[
+    let spec:[(&str,&str,usize,&AtomicUsize);12]=[
         ("kernel32.dll","ReadFile",hid_gate::read as *const () as usize,&hid_gate::READ),
         ("kernel32.dll","GetOverlappedResult",hid_gate::result as *const () as usize,&hid_gate::RESULT),
         ("kernel32.dll","GetOverlappedResultEx",hid_gate::result_ex as *const () as usize,&hid_gate::RESULT_EX),
@@ -233,6 +345,8 @@ pub unsafe fn install(){
         ("xinput1_4.dll","XInputGetState",pad as *const () as usize,&ORIG_PAD),
         ("user32.dll","DispatchMessageW",dispatch as *const () as usize,&ORIG_DISPATCH),
         ("kernel32.dll","GetProcAddress",proc_lookup as *const () as usize,&ORIG_PROC),
+        ("sdl3.dll","SDL_GetMouseState",sdl_mouse as *const () as usize,&SDL_MOUSE),
+        ("sdl3.dll","SDL_PollEvent",sdl_event as *const () as usize,&SDL_EVENT),
         ("sdl3.dll","SDL_GetGamepadButton",sdl_button as *const () as usize,&SDL_BUTTON),
         ("sdl3.dll","SDL_GetGamepadAxis",sdl_axis as *const () as usize,&SDL_AXIS),
     ];
@@ -297,6 +411,42 @@ unsafe fn find_sdl_pair(base:usize,button:usize,axis:usize)->Option<(usize,usize
     let pair=(buttons[0],axes[0]);
     (pair.0.abs_diff(pair.1)<=128).then_some(pair)
 }
+unsafe fn desktop_cached(base:usize){
+    if DESKTOP_SCAN.swap(true,Ordering::AcqRel){return;}
+    let sdl=GetModuleHandleW(wide("SDL3.dll").as_ptr());
+    if sdl.is_null(){return;}
+    for (name,hook,store) in [(b"SDL_GetMouseState\0".as_slice(),sdl_mouse as *const () as usize,&SDL_MOUSE),(b"SDL_PollEvent\0".as_slice(),sdl_event as *const () as usize,&SDL_EVENT)]{
+        if store.load(Ordering::Acquire)!=0{continue;}
+        let target=GetProcAddress(sdl,name.as_ptr()) as usize;
+        if target==0||!super::executable(target){continue;}
+        let mut found=Vec::new();
+        let mut pos=DATA_START.load(Ordering::Acquire);let end=DATA_END.load(Ordering::Acquire);
+        if pos<base||end<=pos{continue;}
+        while pos<end{
+            let mut mbi=[0usize;6];
+            if VirtualQuery(pos as *const c_void,&mut mbi,48)==0{found.clear();break;}
+            let next=mbi[0].saturating_add(mbi[3]).min(end);
+            if next<=pos{found.clear();break;}
+            let protect=(mbi[4]>>32) as u32;
+            if mbi[1]==base&&mbi[4] as u32==0x1000&&protect&0x101==0&&matches!(protect&0xff,4|8){
+                let mut at=pos;
+                while at<next{
+                    let len=(next-at).min(1024*1024);let mut buf=vec![0u8;len];let mut n=0;
+                    if ReadProcessMemory(GetCurrentProcess(),at as *const c_void,buf.as_mut_ptr().cast(),len,&mut n)==0||n!=len{found.clear();found.push(0);found.push(0);break;}
+                    for (i,c) in buf.chunks_exact(8).enumerate(){if usize::from_le_bytes(c.try_into().unwrap())==target{found.push(at+i*8);}}
+                    if found.len()>1{break;}at+=len;
+                }
+            }
+            if found.len()>1{break;}pos=next;
+        }
+        let label=String::from_utf8_lossy(&name[..name.len()-1]);
+        if found.len()==1&&read_slot(found[0])==Some(target){
+            store.store(target,Ordering::Release);
+            if patch_if(found[0],target,hook){log(&format!("PAUSE06 R45L SDL cached {label} verified"));continue;}
+        }
+        log(&format!("PAUSE06 R45L SDL cached {label} unavailable matches={}",found.len()));
+    }
+}
 pub fn poll_sdl(){
     static POLL:OnceLock<Mutex<(Instant,u8)>>=OnceLock::new();
     let base=HOST.load(Ordering::Acquire);
@@ -304,7 +454,8 @@ pub fn poll_sdl(){
     if SDL_BUTTON_HOOKED.load(Ordering::Acquire)&&SDL_AXIS_HOOKED.load(Ordering::Acquire){
         if !SDL_REPORTED.swap(true,Ordering::AcqRel){log("input lock: SDL3 button/axis hooks available");}
     }
-    if SDL_TABLE_HOOKED.load(Ordering::Acquire)||active(){return;}
+    if SDL_TABLE_HOOKED.load(Ordering::Acquire){if !active(){unsafe{desktop_cached(base);}}return;}
+    if active(){return;}
     let Ok(mut state)=POLL.get_or_init(||Mutex::new((Instant::now(),0))).lock() else{return;};
     if state.1!=0&&state.0.elapsed()<Duration::from_secs(if state.1<12{3}else{15}){return;}
     state.0=Instant::now();state.1=state.1.saturating_add(1);

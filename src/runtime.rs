@@ -7,6 +7,8 @@ mod input_lock;
 mod isolated_toast;
 #[path="console_audio.rs"]
 mod console_audio;
+#[path="pause_audio_r38.rs"]
+mod pause_audio_r38;
 use crate::state::{self, Progress};
 use crate::win::*;
 use std::ffi::{c_char, c_void, CStr};
@@ -144,6 +146,8 @@ fn owner_label(mods: &[Image], ptr: usize) -> String {
 }
 #[path="adaptive_capture.rs"]
 mod adaptive_capture;
+#[path="pause_lifecycle.rs"]
+mod pause_lifecycle;
 unsafe fn install_hooks() { adaptive_capture::run(); }
 
 #[cfg(test)]
@@ -161,9 +165,23 @@ mod image_tests {
 
 static mut OURS: [usize; 2] = [0; 2];
 static MOUSE_CLICK: AtomicUsize = AtomicUsize::new(0);
+static PAUSE_FOCUS_TARGET: AtomicUsize = AtomicUsize::new(0);
+#[link(name="user32")]
+extern "system" {
+    #[link_name="SetForegroundWindow"]
+    fn r45g_foreground(window: HANDLE) -> i32;
+}
 
 unsafe extern "system" fn wndproc(h: HANDLE, m: u32, w: usize, l: isize) -> isize {
-    if m == 0x21 { return 3; } // WM_MOUSEACTIVATE / MA_NOACTIVATE
+    if m == 0x21 { // WM_MOUSEACTIVATE
+        let target=PAUSE_FOCUS_TARGET.load(Ordering::Acquire) as HANDLE;
+        if h as usize == (*std::ptr::addr_of!(OURS))[1] && !target.is_null() && GetForegroundWindow()!=target {
+            let ok=r45g_foreground(target);
+            log(&format!("PAUSE06 R45G FOCUS CLICK result={ok} foreground_restored={}",GetForegroundWindow()==target));
+            return 4; // MA_NOACTIVATEANDEAT: consume the recovery click
+        }
+        return 3;
+    }
     if m == 0x0201 && h as usize == (*std::ptr::addr_of!(OURS))[1] {
         MOUSE_CLICK.store((l as u32 as usize)+1,Ordering::Relaxed); return 0;
     }
@@ -206,7 +224,26 @@ fn client(h: HANDLE) -> Option<RECT> {
     }
 }
 
-fn layer(win: HANDLE, c: &Canvas, x: i32, y: i32, alpha: u8) -> bool {
+#[link(name="user32")]
+extern "system" {
+    #[link_name="SetWindowLongPtrW"]
+    fn r45d_set_owner(window: HANDLE, index: i32, value: isize) -> isize;
+    #[link_name="GetWindowLongPtrW"]
+    fn r45d_get_owner(window: HANDLE, index: i32) -> isize;
+}
+
+// Owned, non-topmost pause surface follows the game's Z order, not the desktop.
+fn pause_owner(win: HANDLE, owner: HANDLE) -> bool {
+    unsafe {
+        if r45d_get_owner(win, -8) != owner as isize {
+            ShowWindow(win, 0);
+            r45d_set_owner(win, -8, owner as isize);
+        }
+        r45d_get_owner(win, -8) == owner as isize
+            && SetWindowPos(win, -2isize as HANDLE, 0, 0, 0, 0, 0x1 | 0x2 | 0x10) != 0
+    }
+}
+fn layer_mode(win: HANDLE, c: &Canvas, x: i32, y: i32, alpha: u8, owned: bool) -> bool {
     if win.is_null() { return false; }
     unsafe {
         let blend = BLENDFUNCTION { op: 0, flags: 0, alpha, format: 1 };
@@ -214,8 +251,12 @@ fn layer(win: HANDLE, c: &Canvas, x: i32, y: i32, alpha: u8) -> bool {
         let size = SIZE { cx: c.w, cy: c.h };
         let src = POINT::default();
         if UpdateLayeredWindow(win, std::ptr::null_mut(), &pos, &size, c.dc, &src, 0, &blend, 2) == 0 { return false; }
-        SetWindowPos(win, -1isize as HANDLE, 0, 0, 0, 0, 0x1 | 0x2 | 0x10 | 0x40) != 0
+        SetWindowPos(win, if owned { std::ptr::null_mut() } else { -1isize as HANDLE }, 0, 0, 0, 0, 0x1 | 0x2 | 0x10 | 0x40 | if owned { 0x4 } else { 0 }) != 0
     }
+}
+
+fn layer(win: HANDLE, c: &Canvas, x: i32, y: i32, alpha: u8) -> bool {
+    layer_mode(win,c,x,y,alpha,false)
 }
 
 fn new_window(class: &[u16], interactive: bool) -> HANDLE {
@@ -346,7 +387,7 @@ mod placement_tests {
 }
 
 fn ui(rx: Receiver<(u32, u32)>) {
-    log("MERITLINE 1.4.0 PILOT02 ADAPTIVE CAPTURE: startup (no in-process WebView2)");
+    log(concat!("MERITLINE ",env!("CARGO_PKG_VERSION")," ADAPTIVE CAPTURE: startup (no in-process WebView2)"));
     log("toast preview hotkey: Ctrl+Shift+Alt+T (visual/audio only; panel may be open)");
     let class = wide("VictoryAchievements");
     let wc = WNDCLASSW { style: 0, wndproc, cls_extra: 0, wnd_extra: 0, instance: unsafe { GetModuleHandleW(std::ptr::null()) },
@@ -389,9 +430,17 @@ fn ui(rx: Receiver<(u32, u32)>) {
     let mut toast: Option<(Canvas, Instant, f32, f32)> = None; // canvas, start, scale, seconds held
     let mut list_open = false;
     let mut hub_open = false;
+    let mut native_pause_origin = false;
+    let mut nav_sound=pause_audio_r38::NavSound::new();
+    let mut native_suspended = false;
+    let mut pause_owned = false;
+    let mut native_resume_wait = false;
     let mut last_panel: Option<draw::dashboard::PanelFrame> = None;
     let mut hub_motion: Option<draw::dashboard::Motion> = None;
     let mut hub = draw::dashboard::Hub::open(state::dir().join("pinned-achievements.txt"));
+    // Separate presentation state for the pause-only page; the active Hub
+    // keeps ownership of the shared pins, path and playtime reader.
+    let mut pause_hub = draw::dashboard::Hub::open_pause(state::dir().join("pinned-achievements.txt"));
     // HUB15: load previous sessions and the persistent counter.
     if let Err(e)=hub.init_playtime(&state::dir()){log(&format!("playtime: unavailable ({e})"));}
     let mut was_open = false;
@@ -408,6 +457,7 @@ fn ui(rx: Receiver<(u32, u32)>) {
     let mut last_theme_poll = Instant::now();
     let mut list_page = 0usize;
     let mut list_dirty = false;
+    let mut update_revision=None;
     let mut last_list_rect: Option<(i32,i32,i32,i32)> = None;
     let mut toast_last_frame: Option<(i32,i32,u8)> = None;
     let mut prev_keys = [false; 18];
@@ -500,6 +550,20 @@ fn ui(rx: Receiver<(u32, u32)>) {
 
         let rect = client(game);
         let focused = !game.is_null() && unsafe { GetForegroundWindow() } == game;
+        // Keep the native-pause session open while another application owns
+        // focus. Suspend its presentation and input processing.
+        let native_hidden=list_open&&native_pause_origin&&(!focused||rect.is_none());
+        if native_hidden && !native_suspended{
+            native_suspended=true;native_resume_wait=true;
+            hub.resume_inputs();list_dirty=true;
+            log("PAUSE06 R35 FOCUS SUSPEND: retain native Hub state");
+        }else if native_suspended&&focused&&rect.is_some()&&list_open&&native_pause_origin{
+            native_suspended=false;native_resume_wait=true;
+            hub.resume_inputs();list_dirty=true;last_panel=None;hub_motion=None;
+            log("PAUSE06 R35 FOCUS RESUME: restore native Hub state");
+        }
+        if !focused||rect.is_none()||list_open{pause_lifecycle::discard_hub_request();}
+        input_lock::native_context(game,!game.is_null()&&!list_open&&release_deadline.is_none(),list_open&&native_pause_origin);
         if focused && rect.is_some(){if focus_since.is_none(){focus_since=Some(Instant::now());}}else{focus_since=None;}
         if web_service.as_ref().map(|s| !s.alive()).unwrap_or(false) {
             log("FIX13 host stopped; console visuals unavailable until next game launch");
@@ -520,6 +584,12 @@ fn ui(rx: Receiver<(u32, u32)>) {
             key(0x75),key(0x26),key(0x28),key(0x25),key(0x27),key(0x0d),key(0x09),ctrl&&shift&&alt&&!win&&key(0x77),key(0x1b),key(0x08)];
         let pressed = |i: usize| focused && keys[i] && !prev_keys[i];
         let b = pad.buttons();
+        let native_quiet=native_suspended||native_resume_wait;
+        nav_sound.set_active(list_open&&native_pause_origin&&focused&&rect.is_some()&&!native_quiet&&prefs.sound&&prefs.volume>0);
+        if native_resume_wait&&focused&&rect.is_some()&&
+            b.iter().all(|v|*v==0)&&keys.iter().all(|v|!*v)&&!key(0x72)&&!ctrl&&!shift&&!alt&&!win{
+            native_resume_wait=false;
+        }
         let sony=crate::sony_input::latest().is_some();
         let guide_available = pad.guide_available || sony;
         // Physical Sony wins if a mapped XInput controller reports the same press.
@@ -534,8 +604,12 @@ fn ui(rx: Receiver<(u32, u32)>) {
             if sony && (device==0 || !xbox){device=2;}else if !sony{device=if xbox{1}else{0};}
         }
         if crate::settings::set_device(device){list_dirty=true;log(&format!("console device: {device}"));}
+        let pause_ps=match prefs.interface_style { 2=>false, 3=>true, _=>draw::dashboard::pause_platform(device,prefs.prompt_mode,prefs.effective_interface()==3) };
         use crate::settings as cfg;
         let pad_down = |mask: u16| focused && cfg::controller_edge(mask,b,prev_pad);
+        // A physical Sony pad and its virtual XInput mirror may report
+        // the same shoulder on different polls. Coalesce held state.
+        let pause_tab_down=|mask:u16| focused&&b.iter().any(|v|*v&mask==mask)&&!prev_pad.iter().any(|v|*v&mask==mask);
         let pad_binding=cfg::effective_controller(prefs.controller,guide_available);
         // Physical and virtual DS4Windows Guide reports may arrive on different polls.
         let any_home=b.iter().any(|v|v&PAD_GUIDE!=0);
@@ -560,7 +634,7 @@ fn ui(rx: Receiver<(u32, u32)>) {
         let before_prefs=prefs;
         let mouse = MOUSE_CLICK.swap(0,Ordering::Relaxed);
         let hub_clicked=if focused&&list_open&&hub_open&&mouse!=0 {
-            rect.map(|r|{let g=draw::dashboard::Geometry::new((r.right-r.left) as f32,(r.bottom-r.top) as f32);let n=mouse-1;g.point((n&0xffff) as f32,((n>>16)&0xffff) as f32)})
+            rect.map(|r|{let g=draw::dashboard::Geometry::for_session((r.right-r.left) as f32,(r.bottom-r.top) as f32,native_pause_origin);let n=mouse-1;{let (x,y)=g.point((n&0xffff) as f32,((n>>16)&0xffff) as f32); if native_pause_origin {g.pause_banner_point(x,y)}else{(x,y)}}})
         }else{None};
         let clicked = if focused && list_open && !hub_open && mouse != 0 {
             rect.map(|r| {let (base,_)=draw::drawer_geometry((r.right-r.left) as f32,(r.bottom-r.top) as f32);let s=base*prefs.scale_pct() as f32/100.0;let n=mouse-1;((n&0xffff) as f32/s,((n>>16)&0xffff) as f32/s)})
@@ -568,16 +642,29 @@ fn ui(rx: Receiver<(u32, u32)>) {
         // Show the action glyph corresponding to the most recent real UI input.
         if let Some(e)=hub.update_playtime(focused&&!list_open){log(&format!("playtime: {e}"));}
         let clicked_hint=controller_hint;
-        let nav_click=if hub_open&&focused&&list_open&&mouse!=0 {
+        let nav_click=if !native_pause_origin&&hub_open&&focused&&list_open&&mouse!=0 {
             rect.and_then(|r|{let cw=(r.right-r.left) as f32;let ch=(r.bottom-r.top) as f32;
-                let g=draw::dashboard::Geometry::new(cw,ch);let (base,_)=draw::drawer_geometry(cw,ch);
+                let g=draw::dashboard::Geometry::for_session(cw,ch,native_pause_origin);let (base,_)=draw::drawer_geometry(cw,ch);
                 let s=base*prefs.scale_pct() as f32/100.0;let n=mouse-1;
                 draw::dashboard::nav_hit(g,s,&prefs,clicked_hint,(n&0xffff) as f32,((n>>16)&0xffff) as f32)})
         }else{clicked.and_then(|(x,y)|draw::nav_target(&prefs,clicked_hint,x,y))};
         let pad_edge=(0..b.len()).any(|i|b[i]&!prev_pad[i]&cfg::DIGITAL!=0);
         let next_hint=if focused && pad_edge {true} else if focused&&(keyboard_pressed||settings_pressed||achievements_pressed||mouse!=0||(0..keys.len()).any(|i|pressed(i))){false}else{controller_hint};
         if next_hint!=controller_hint {controller_hint=next_hint;list_dirty=true;}
-        if let Some((start,mut c))=pad_capture {
+        if native_quiet {
+            // Ignore pending input from the focus-loss/resume interval.
+            // Edge detectors below still sample the physical input.
+        } else if focused && rect.is_some() && !list_open && pause_lifecycle::take_hub_request() {
+            input_lock::native_context(game,false,true);
+            capture=None;pad_capture=None;capture_error=false;
+            hub.swap_view(&mut pause_hub);
+            hub.pause_auto_check();
+            hub.leave();hub_open=true;list_open=true;settings_open=false;
+            log("PAUSE06 R35 VIEW PAUSE: independent presentation");
+            log("PAUSE06 R38 VIEW PAUSE: original iguana detail hub");
+            native_pause_origin=true;list_dirty=true;hub_motion=None;
+            log("PAUSE06 UI HUB OPEN: native pause entry; R38 original full page");
+        } else if let Some((start,mut c))=pad_capture {
             if !focused||!list_open||!settings_open||pressed(16)||pressed(15)||start.elapsed()>Duration::from_secs(20)||clicked.is_some_and(|(x,y)|draw::nav_target(&prefs,clicked_hint,x,y).is_some()) {
                 pad_capture=None;capture_error=false;list_dirty=true;
             } else {
@@ -608,7 +695,7 @@ fn ui(rx: Receiver<(u32, u32)>) {
                     else if !capture_error {capture_error=true;list_dirty=true;}
                 }
             }
-        } else if pressed(15) { // reserved recovery chord; opens Settings even if Guide is disabled.
+        } else if pressed(15) && !native_pause_origin { // reserved recovery chord; opens Settings even if Guide is disabled.
             hub_open=false;hub.leave();
             list_open=true; settings_open=true; settings_page=0; settings_row=0; list_dirty=true;
             log("settings recovery shortcut");
@@ -619,7 +706,7 @@ fn ui(rx: Receiver<(u32, u32)>) {
             log(&format!("menu toggle: open={list_open} source={source}"));
         } else if list_open && hub_motion.is_some() {
             // A moving surface has no stable hit targets. Global close/recovery above remain available.
-        } else if list_open && ((!hub_open || !hub.editing) && (nav_click.is_some() || settings_pressed||settings_pad_pressed||achievements_pressed||achievements_pad_pressed)) {
+        } else if list_open && !native_pause_origin && ((!hub_open || !hub.editing) && (nav_click.is_some() || settings_pressed||settings_pad_pressed||achievements_pressed||achievements_pad_pressed)) {
             use draw::NavTarget;
             let current=if hub_open{1}else if settings_open{2}else{0};
             let target=if let Some(target)=nav_click{target}else if settings_pressed||settings_pad_pressed{NavTarget::Next}else if achievements_pressed||achievements_pad_pressed{NavTarget::Previous}else{NavTarget::Tab(current)};
@@ -630,7 +717,10 @@ fn ui(rx: Receiver<(u32, u32)>) {
             }
         } else if list_open && hub_open {
             use draw::dashboard::{Action as HA,Outcome as HO};
-            let ps=prefs.effective_interface()==3;
+            let ps=if native_pause_origin{pause_ps}else{prefs.effective_interface()==3};
+            let before_tab=hub.pause_tab_index();
+            let before_community=hub.pause_community_selection();
+            let before_achievement=hub.pause_selected_achievement(&progress,ps);
             hub.keyboard_style(&prefs);
             // HUB12: analog triggers are separate from digital XInput button masks.
             let hub_triggers=if hub.editing&&focused {
@@ -644,7 +734,21 @@ fn ui(rx: Receiver<(u32, u32)>) {
             let can_type=input_lock::installed();
             let search_edge=hub.search_edge(focused&&key(0x72));
             let back=pad_down(0x2000)||(pressed(16)&&can_type)||(!hub.editing&&pressed(17));
-            let result=if back {hub.action(HA::Back,&progress,ps,can_type)}
+            let result=if native_pause_origin{
+                    // The pause-only hub has five tabs and a list/detail
+                    // cursor. Its controls never open the sidebar's keyboard.
+                    if back{hub.action(HA::Back,&progress,ps,can_type)}
+                    else if let Some((x,y))=hub_clicked{hub.click(x,y,&progress,ps,can_type)}
+                    else if pause_tab_down(0x100)||pressed(11){hub.action(HA::Left,&progress,ps,can_type)}
+                    else if pause_tab_down(0x200)||pressed(12){hub.action(HA::Right,&progress,ps,can_type)}
+                    else if pressed(1)||pad_down(0x4){hub.action(HA::Prev,&progress,ps,can_type)}
+                    else if pressed(2)||pad_down(0x8){hub.action(HA::Next,&progress,ps,can_type)}
+                    else if pressed(9)||pad_down(0x1){hub.action(HA::Up,&progress,ps,can_type)}
+                    else if pressed(10)||pad_down(0x2){hub.action(HA::Down,&progress,ps,can_type)}
+                    else if pressed(13)||pad_down(0x1000){hub.action(HA::Pin,&progress,ps,can_type)}
+                    else{HO::None}
+                }
+                else if back {hub.action(HA::Back,&progress,ps,can_type)}
                 else if let Some((x,y))=hub_clicked{hub.click(x,y,&progress,ps,can_type)}
                 else if hub.editing&&pad_down(0x100){hub.action(HA::CursorLeft,&progress,ps,can_type)}
                 else if hub.editing&&pad_down(0x200){hub.action(HA::CursorRight,&progress,ps,can_type)}
@@ -654,14 +758,37 @@ fn ui(rx: Receiver<(u32, u32)>) {
                 else if pressed(13)||pad_down(0x1000){hub.action(HA::Pin,&progress,ps,can_type)}
                 else if pressed(14)||pad_down(0x4000){hub.action(HA::Filter,&progress,ps,can_type)}
                 else if pressed(8)||pad_down(0x8000){hub.action(HA::Sort,&progress,ps,can_type)}
-                else if pressed(1){hub.action(HA::Prev,&progress,ps,can_type)}
-                else if pressed(2){hub.action(HA::Next,&progress,ps,can_type)}
+                else if pressed(1)||(native_pause_origin&&!hub.editing&&pad_down(0x100)){hub.action(HA::Prev,&progress,ps,can_type)}
+                else if pressed(2)||(native_pause_origin&&!hub.editing&&pad_down(0x200)){hub.action(HA::Next,&progress,ps,can_type)}
                 else if pressed(11)||pad_down(0x4){hub.action(HA::Left,&progress,ps,can_type)}
                 else if pressed(12)||pad_down(0x8){hub.action(HA::Right,&progress,ps,can_type)}
                 else if pressed(9)||pad_down(0x1){hub.action(HA::Up,&progress,ps,can_type)}
                 else if pressed(10)||pad_down(0x2){hub.action(HA::Down,&progress,ps,can_type)}
                 else{HO::None};
-            if result==HO::Back{hub_open=false;hub.leave();log("achievement hub: return to sidebar");}
+            if native_pause_origin && before_tab!=hub.pause_tab_index(){
+                let sent=nav_sound.tick(prefs.volume);
+                log(&format!("PAUSE06 R38 TAB CHANGE from={before_tab:?} to={:?} sound_queued={sent}",hub.pause_tab_index()));
+            }
+            if native_pause_origin&&before_tab==hub.pause_tab_index()&&before_community!=hub.pause_community_selection(){
+                let sent=nav_sound.tick(prefs.volume);
+                log(&format!("PAUSE06 R38 COMMUNITY SELECT from={before_community:?} to={:?} sound_queued={sent}",hub.pause_community_selection()));
+            }
+            if native_pause_origin&&before_tab==hub.pause_tab_index()&&before_achievement.is_some()&&hub.pause_selected_achievement(&progress,ps).is_some()&&before_achievement!=hub.pause_selected_achievement(&progress,ps){
+                let _=nav_sound.tick(prefs.volume);
+            }
+            if result==HO::OpenSupport&&native_pause_origin&&focused{
+                let code=unsafe{ShellExecuteW(std::ptr::null_mut(),wide("open").as_ptr(),wide(draw::dashboard::COMMUNITY_URL).as_ptr(),std::ptr::null(),std::ptr::null(),1)} as isize;
+                hub.set_support_error(code<=32);
+                log(&format!("PAUSE06 R38 COMMUNITY OPEN result={code}"));
+            }
+            if result==HO::Back {
+                nav_sound.set_active(false);
+                hub_open=false;hub.leave();
+                if native_pause_origin {
+                    list_open=false;
+                    log("PAUSE06 UI HUB CLOSE: return to game pause");
+                } else {log("achievement hub: return to sidebar");}
+            }
             if result!=HO::None{list_dirty=true;}
             if hub_open&&focused&&hub.type_keys(key,ctrl,alt,win,can_type){list_dirty=true;}
         } else if list_open {
@@ -764,8 +891,21 @@ fn ui(rx: Receiver<(u32, u32)>) {
             input_lock::poll_sdl();
             release_deadline=None;
         }
+        // Only the pause About page redraws for updater state transitions.
+        let update_now=if list_open&&hub_open&&native_pause_origin{hub.pause_update_revision()}else{None};
+        if update_now!=update_revision{if update_now.is_some(){list_dirty=true;}update_revision=update_now;}
         // list
-        match (list_open && focused, rect) {
+        let pause_visible = list_open && hub_open && native_pause_origin;
+        PAUSE_FOCUS_TARGET.store(if pause_visible && rect.is_some(){game as usize}else{0},Ordering::Release);
+        if pause_visible && !game.is_null() && (!pause_owned || unsafe { r45d_get_owner(list_win,-8) } != game as isize) {
+            pause_owned = pause_owner(list_win,game);
+            list_dirty=true;
+            log(&format!("PAUSE06 R45D OWNER attached={pause_owned}"));
+        } else if !pause_visible && pause_owned {
+            unsafe { ShowWindow(list_win,0); r45d_set_owner(list_win,-8,0); }
+            pause_owned=false;list_dirty=true;
+        }
+        match (list_open && (focused || (pause_visible && pause_owned)), rect) {
             (true, Some(r)) if list_dirty => {
                 let was_hub=hub_open;
                 let (cw,ch) = ((r.right-r.left) as f32,(r.bottom-r.top) as f32);
@@ -774,29 +914,33 @@ fn ui(rx: Receiver<(u32, u32)>) {
                 log(&format!("menu render begin: page={list_page} scale={s}"));
                 let rows=draw::ThemeRow{name:&themes.theme().name,file:themes.name(),folder_error:theme_folder_error};
                 let canvas=if hub_open {
-                    let g=draw::dashboard::Geometry::new(cw,ch);
-                    draw::dashboard::render(&hub,&progress,&icons,prefs.effective_interface()==3,g,input_lock::installed(),&prefs,controller_hint,themes.theme(),s)
+                    let g=draw::dashboard::Geometry::for_session(cw,ch,native_pause_origin);
+                    draw::dashboard::render(&hub,&progress,&icons,if native_pause_origin{pause_ps}else{prefs.effective_interface()==3},g,input_lock::installed(),&prefs,controller_hint,themes.theme(),s)
                 }else if settings_open {draw::preferences(&prefs,settings_page,settings_row,s,height,prefs_saved,capture.map(|(_,_,pending)|pending),pad_capture.map(|(_,c)|c.pending),capture_error,capture_settings,controller_hint,input_lock::installed(),themes.theme(),&rows)} else {draw::list_with_hint(&progress,&icons,list_page,s,height,controller_hint,&prefs,themes.theme())};
                 if let Some(c) = canvas {
                     log("menu render OK; presenting");
                     let x = if hub_open{r.left+((r.right-r.left-c.w)/2).max(0)}else if prefs.right_side { (r.right-c.w).max(r.left) } else { r.left };
                     let y = if hub_open{r.top+((r.bottom-r.top-c.h)/2).max(0)}else{r.top};
-                    let alpha=(255*prefs.opacity_pct()/100) as u8;
+                    // A full pause page must hide its underlay, independent
+                    // of the user's conventional drawer-opacity setting.
+                    let alpha=if native_pause_origin&&hub_open{255}else{(255*prefs.opacity_pct()/100) as u8};
                     let target=draw::dashboard::PanelFrame{canvas:c,x,y,alpha,hub:hub_open};
                     // Redraws caused by live data or geometry changes supersede an in-flight animation.
                     hub_motion=None;
                     let prior=last_panel.take();
-                    if let Some(from)=prior.filter(|f|draw::dashboard::Motion::compatible(f,&target,prefs.right_side)) {
+                    if let Some(from)=prior.filter(|f|!native_pause_origin&&draw::dashboard::Motion::compatible(f,&target,prefs.right_side)) {
                         hub_motion=Some(draw::dashboard::Motion::new(from,target,prefs.right_side));
                         log("achievement hub: width transition start");
                     }else{
-                        let ok=layer(list_win,&target.canvas,target.x,target.y,target.alpha);
+                        let ok=layer_mode(list_win,&target.canvas,target.x,target.y,target.alpha,pause_visible&&pause_owned);
                         log(&format!("menu present result={ok}"));
-                        if ok{last_panel=Some(target);}else{list_open=false;unsafe{ShowWindow(list_win,0);}}
+                        if native_pause_origin&&hub_open{log(&format!("PAUSE06 R35 FULL PAGE result={ok} alpha={} size={}x{}",target.alpha,target.canvas.w,target.canvas.h));log(&format!("PAUSE06 R38 FULL PAGE result={ok} size={}x{}",target.canvas.w,target.canvas.h));}
+                        if ok{last_panel=Some(target);}else{if !pause_visible{list_open=false;}unsafe{ShowWindow(list_win,0);}}
                     }
                 } else {
                     hub_motion=None;last_panel=None;
-                    if hub_open {log("achievement hub: render unavailable; returning to sidebar");hub_open=false;hub.leave();}
+                    if native_pause_origin{log("PAUSE06 R35 FULL PAGE unavailable; return to pause");list_open=false;}
+                    else if hub_open {log("achievement hub: render unavailable; returning to sidebar");hub_open=false;hub.leave();}
                     else {log("menu render unavailable; closed safely");list_open=false;}
                     unsafe { ShowWindow(list_win,0) };
                 }
@@ -805,7 +949,7 @@ fn ui(rx: Receiver<(u32, u32)>) {
             (true, Some(_)) => {}
             _ => {
                 hub_motion=None;last_panel=None;
-                if list_open && (!focused || rect.is_none()) {
+                if list_open && (!focused || rect.is_none()) && !native_pause_origin {
                     list_open = false;
                 }
                 unsafe { ShowWindow(list_win, 0) };
@@ -836,7 +980,7 @@ fn ui(rx: Receiver<(u32, u32)>) {
             input_lock::set(game);
             log(&format!("live overlay: open; gate_installed={}; no automatic pause",input_lock::installed()));
             was_open=true;
-            if !game_focused(game){list_open=false;}
+            if !game_focused(game)&&!native_pause_origin{list_open=false;}
         }
         if !list_open && was_open {
             hub_motion=None;last_panel=None;
@@ -862,6 +1006,17 @@ fn ui(rx: Receiver<(u32, u32)>) {
             } else {input_lock::set(game);}
         } else {input_lock::set(std::ptr::null_mut());}
         if !list_open&&hub_open{hub_open=false;hub.leave();}
+        if !list_open{
+            PAUSE_FOCUS_TARGET.store(0,Ordering::Release);
+            nav_sound.set_active(false);
+            if native_pause_origin{
+                hub.swap_view(&mut pause_hub);
+                log("PAUSE06 R35 VIEW SIDEBAR RESTORED: original presentation");
+            }
+            native_pause_origin=false;native_suspended=false;native_resume_wait=false;
+        }
+        // Publish immediately after close/render failure as well as above.
+        input_lock::native_context(game,!game.is_null()&&!list_open&&release_deadline.is_none(),list_open&&native_pause_origin);
         input_lock::poll_sdl();
         // Out-of-process renderer: asynchronous events only, no COM/WebView2 in LARP.
         let mut web_event=None;
@@ -972,6 +1127,7 @@ pub fn start() {
     let (tx, rx) = channel();
     let _ = TX.set(Mutex::new(tx));
     std::thread::spawn(|| unsafe { install_hooks() });
+    std::thread::spawn(|| unsafe { pause_lifecycle::run() });
     std::thread::spawn(move || ui(rx));
 }
 
