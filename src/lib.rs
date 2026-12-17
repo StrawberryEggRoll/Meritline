@@ -21,8 +21,6 @@ pub mod prompts;
 #[cfg(windows)]
 mod sony_input;
 
-#[cfg(windows)]
-mod hid_gate;
 
 #[cfg(windows)]
 mod pad_reports;

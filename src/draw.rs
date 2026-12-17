@@ -43,7 +43,7 @@ unsafe fn selected_face_is(dc: HANDLE, face: &str) -> (bool, String) {
 /// Whether `face` names the font that has these names: one of them, a longer form of one of them
 /// ("Bahnschrift Condensed" is a named instance of the font "Bahnschrift"), or a shorter form
 /// ("Segoe UI" for the font "Segoe UI Semibold").
-fn names_match(face: &str, names: &[String]) -> bool {
+pub(super) fn names_match(face: &str, names: &[String]) -> bool {
     let face = face.to_lowercase();
     names.iter().map(|n| n.to_lowercase()).any(|n| n == face || face.starts_with(&format!("{n} ")) || n.starts_with(&format!("{face} ")))
 }
@@ -51,7 +51,7 @@ fn names_match(face: &str, names: &[String]) -> bool {
 /// The names that the selected font's file gives itself, in every language: the family, full,
 /// typographic family and WWS family names (IDs 1, 4, 16 and 21 of the OpenType name table).
 /// `None` for a font without a name table.
-unsafe fn file_names(dc: HANDLE) -> Option<Vec<String>> {
+pub(super) unsafe fn file_names(dc: HANDLE) -> Option<Vec<String>> {
     const GDI_ERROR: u32 = u32::MAX;
     let tag = u32::from_le_bytes(*b"name");
     let size = GetFontData(dc, tag, 0, std::ptr::null_mut(), 0);
@@ -78,7 +78,7 @@ unsafe fn file_names(dc: HANDLE) -> Option<Vec<String>> {
 
 thread_local! {
     /// Whether each face that was tried is installed, so that each face is checked once.
-    static FACES: std::cell::RefCell<std::collections::HashMap<String, bool>> = Default::default();
+    pub(super) static FACES: std::cell::RefCell<std::collections::HashMap<String, bool>> = Default::default();
     /// Set once the "no listed face is installed" line is in the log.
     static FALLBACK_LOGGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -90,11 +90,11 @@ pub struct Canvas {
     bits: *mut u32,
     pub w: i32,
     pub h: i32,
-    mask: Vec<u8>,
+    pub(super) mask: Vec<u8>,
 }
 
 /// A GDI font selected into the canvas; restores the previous font when dropped.
-struct Selected {
+pub(super) struct Selected {
     dc: HANDLE,
     font: HANDLE,
     old: HANDLE,
@@ -151,13 +151,13 @@ impl Canvas {
         }
     }
 
-    fn px(&mut self) -> &mut [u32] {
+    pub(super) fn px(&mut self) -> &mut [u32] {
         unsafe { std::slice::from_raw_parts_mut(self.bits, (self.w * self.h) as usize) }
     }
 
     /// Paints coverage `cov(x, y)` in 0..=1 (centre of pixel) with `color(x, y)`, composited
     /// over what is there (source-over): the color's alpha decides how much shows through.
-    fn paint(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, color: impl Fn(f32, f32) -> Color, cov: impl Fn(f32, f32) -> f32) {
+    pub(super) fn paint(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, color: impl Fn(f32, f32) -> Color, cov: impl Fn(f32, f32) -> f32) {
         let (w, h) = (self.w, self.h);
         let xs = (x0.floor() as i32).max(0);
         let xe = (x1.ceil() as i32).min(w);
@@ -199,7 +199,7 @@ impl Canvas {
         self.paint(x, y, x + w, y + h, f.sampler(x, y, w, h), rounded(x, y, w, h, r));
     }
 
-    fn disc(&mut self, cx: f32, cy: f32, r: f32, color: impl Fn(f32, f32) -> Color) {
+    pub(super) fn disc(&mut self, cx: f32, cy: f32, r: f32, color: impl Fn(f32, f32) -> Color) {
         self.paint(cx - r - 1.0, cy - r - 1.0, cx + r + 1.0, cy + r + 1.0, color, |px, py| {
             r + 0.5 - ((px - cx).powi(2) + (py - cy).powi(2)).sqrt()
         });
@@ -327,7 +327,7 @@ impl Canvas {
 
     /// Selects the first installed face of `font` (CJK text uses a CJK face) at `px` pixels,
     /// then the first installed face of `FALLBACK_FACES`.
-    fn font(&mut self, s: &str, px: f32, font: &Font) -> Option<Selected> {
+    pub(super) fn font(&mut self, s: &str, px: f32, font: &Font) -> Option<Selected> {
         let cjk = s.chars().any(|ch| matches!(ch as u32, 0x3000..=0x30ff | 0x3400..=0x9fff | 0xac00..=0xd7af));
         let wanted: Vec<&str> = if cjk {
             use crate::locale::{self, Locale};
@@ -483,6 +483,8 @@ impl Drop for Canvas {
 }
 #[cfg(windows)]
 pub use gdi::Canvas;
+#[cfg(all(windows,test))]
+use gdi::{file_names,names_match,FACES};
 
 pub const DT_CENTER: u32 = 0x1;
 pub const DT_RIGHT: u32 = 0x2;

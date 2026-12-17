@@ -15,15 +15,15 @@ pub struct Icon {
 mod wic {
 use super::*;
 #[repr(C)]
-struct Guid(u32, u16, u16, [u8; 8]);
-const CLSID_WIC_FACTORY: Guid = Guid(0xcacaf262, 0x9370, 0x4615, [0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a]);
-const IID_WIC_FACTORY: Guid = Guid(0xec5ec8a9, 0xc395, 0x4314, [0x9c, 0x77, 0x54, 0xd7, 0xa9, 0x35, 0xff, 0x70]);
+pub(super) struct Guid(u32, u16, u16, [u8; 8]);
+pub(super) const CLSID_WIC_FACTORY: Guid = Guid(0xcacaf262, 0x9370, 0x4615, [0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a]);
+pub(super) const IID_WIC_FACTORY: Guid = Guid(0xec5ec8a9, 0xc395, 0x4314, [0x9c, 0x77, 0x54, 0xd7, 0xa9, 0x35, 0xff, 0x70]);
 const FMT_32BPP_BGRA: Guid = Guid(0x6fddc324, 0x4e03, 0x4bfe, [0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x0f]);
 
 #[link(name = "ole32")]
 extern "system" {
-    fn CoInitializeEx(r: *mut c_void, flags: u32) -> i32;
-    fn CoCreateInstance(clsid: *const Guid, outer: *mut c_void, ctx: u32, iid: *const Guid, out: *mut *mut c_void) -> i32;
+    pub(super) fn CoInitializeEx(r: *mut c_void, flags: u32) -> i32;
+    pub(super) fn CoCreateInstance(clsid: *const Guid, outer: *mut c_void, ctx: u32, iid: *const Guid, out: *mut *mut c_void) -> i32;
 }
 
 /// Method `i` of a COM object's vtable.
@@ -31,13 +31,13 @@ unsafe fn m<F: Copy>(obj: *mut c_void, i: usize) -> F {
     let vt = *(obj as *const *const usize);
     std::mem::transmute_copy(&*vt.add(i))
 }
-unsafe fn release(obj: *mut c_void) {
+pub(super) unsafe fn release(obj: *mut c_void) {
     if !obj.is_null() {
         m::<unsafe extern "system" fn(*mut c_void) -> u32>(obj, 2)(obj);
     }
 }
 
-unsafe fn decode_file(factory: *mut c_void, path: &std::path::Path) -> Option<Icon> {
+pub(super) unsafe fn decode_file(factory: *mut c_void, path: &std::path::Path) -> Option<Icon> {
     let wpath = crate::win::wide(&path.to_string_lossy());
     let mut dec = std::ptr::null_mut();
     let create: unsafe extern "system" fn(*mut c_void, *const u16, *const Guid, u32, u32, *mut *mut c_void) -> i32 = m(factory, 3);
@@ -47,7 +47,7 @@ unsafe fn decode_file(factory: *mut c_void, path: &std::path::Path) -> Option<Ic
     decode(factory, dec)
 }
 
-unsafe fn decode_bytes(factory: *mut c_void, bytes: &'static [u8]) -> Option<Icon> {
+pub(super) unsafe fn decode_bytes(factory: *mut c_void, bytes: &'static [u8]) -> Option<Icon> {
     let mut stream = std::ptr::null_mut();
     let new_stream: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32 = m(factory, 14);
     if new_stream(factory, &mut stream) < 0 {
