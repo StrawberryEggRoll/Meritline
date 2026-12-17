@@ -23,7 +23,7 @@ No external launcher. No additional application. Just play.
 
 ---
 
-## What's New in v1.1
+## What's New in v1.6.0
 
 - Redesigned navigation with dedicated Achievements and Settings tabs.
 - Controller and keyboard button prompts in the top navigation bar.
