@@ -13,7 +13,7 @@ A native, console-inspired achievement experience for compatible GTA VI PC runti
 
 **54 achievements · 1,000 Gamerscore · 14 languages**
 
-[What's new](#whats-new-in-v161) · [Installation](#installation) · [Features](#features) · [Build from source](#building-from-source) · [Community](#community)
+[What's new](#whats-new-in-v170) · [Installation](#installation) · [Features](#features) · [Build from source](#building-from-source) · [Community](#community)
 
 </div>
 
@@ -28,26 +28,28 @@ Meritline brings real-time achievement tracking, console-inspired notifications,
 </p>
 <p align="center">Built for players. Shaped by the community.</p>
 
-## What's New in v1.6.1
+## What's New in v1.7.0
 
-### Beyond Compatibility
+### Beyond Signatures
 
-**One runtime. Multiple ports.**
+**Built to adapt. Designed to last.**
 
-Version 1.6.1 introduces the Meritline Adaptive Runtime (MAR), a new internal compatibility architecture designed to reduce dependence on specific runtime builds.
+Version 1.7.0 introduces **MAR 2.0**, an evolution of the Meritline Adaptive Runtime designed to reduce reliance on rigid binary signatures while preserving native integration safeguards.
 
-- Adaptive recognition of supported native graphics families.
-- Verified native function resolution and pause-menu integration.
-- Centralized capability diagnostics for native textures, texture banks, text resolution, menu insertion and Hub activation.
-- Compatibility validated across LARP, VODKA, Clancy and Goldkuste using the same R48H DLL.
-- Existing controller navigation, virtual keyboards, notifications and Achievement Hub experience preserved.
+- Dynamic discovery of native graphics functions and their executable boundaries.
+- Structural validation of graphics function entry contracts and body evidence.
+- Automatic authorization of newly verified graphics function bodies.
+- Restored native trophy artwork on the latest tested Clancy build.
+- Existing compatibility guards and capability diagnostics preserved.
 - No new external dependencies or configuration files.
 
-The final versioned build passed **110 automated tests**. Future runtime updates may still require compatibility changes.
+The final versioned build passed **113 automated tests**, including three new MAR 2.0 tests covering verified function bodies, single-bit mutations, truncation and extension.
 
-## Meritline Adaptive Runtime
+## Meritline Adaptive Runtime — MAR 2.0
 
-MAR identifies supported runtime structures and validates native integration paths before using them. Instead of relying exclusively on executable names, image sizes or fixed host addresses, it recognizes verified graphics families and resolves supported paths at runtime.
+MAR identifies supported runtime structures and validates native integration paths before using them. Rather than relying exclusively on executable names, image sizes or fixed host addresses, it recognizes verified graphics families and resolves supported paths at runtime.
+
+MAR 2.0 adds function-boundary discovery and structural analysis to the graphics validation pipeline. In normal operation, newly recognized function bodies must match verified evidence and pass the remaining compatibility guards before native graphics integration is authorized.
 
 | Capability | Purpose |
 |---|---|
@@ -58,7 +60,13 @@ MAR identifies supported runtime structures and validates native integration pat
 | Menu insertion | Observe insertion of the Achievements entry. |
 | Hub activation | Observe successful Hub opening. |
 
-All six capabilities reported availability across the four tested runtimes. Capability reporting distinguishes initialization from successful availability; it does not replace every existing compatibility guard. Unsupported paths remain subject to validation.
+Capability reporting distinguishes initialization from successful availability. Unsupported paths remain subject to validation, and future runtime updates may still require compatibility changes.
+
+### Looking Ahead — MAR 3.0
+
+The next development goal is the **Universal Runtime Engine**, with deeper instruction decoding, semantic analysis and runtime capability discovery. The aim is to progressively reduce dependence on port-specific signatures and profiles without compromising stability.
+
+Universal compatibility is a development goal, not a feature guaranteed by v1.7.0.
 
 ## Features
 
@@ -104,14 +112,16 @@ Check stable GitHub releases directly from Meritline. The updater is designed to
 
 ## Compatibility
 
-| Runtime | R48H validation |
-|---|---|
-| LARP | Passed |
-| VODKA | Passed |
-| Clancy | Passed |
-| Goldkuste | Passed |
+| Runtime | R49F regression tests | R50 native trophy validation |
+|---|---|---|
+| LARP | Passed | Passed |
+| VODKA | Passed | Passed |
+| Clancy | Passed | Passed |
+| Goldkuste | Passed | Passed |
 
-The same R48H DLL was tested across all four runtimes, including native trophy artwork, Hub activation, Xbox Guide access, navigation and virtual keyboards. Original texture entries were preserved during native texture integration.
+Adaptive runtime development completed **35/35 regression checks** across five tested runtime builds, including two Clancy versions. Native trophy artwork was subsequently confirmed across all four runtime families using R50.
+
+The final v1.7.0 build passed **113/113 automated tests**. The runtime checks above refer to the development builds, rather than a separate full regression run of the final release binary.
 
 Meritline targets compatible Windows x64 runtimes with native plugin loading. These results apply to the tested builds, not every historical or future version. Controller support and native playtime availability may vary with runtime and device configuration.
 
