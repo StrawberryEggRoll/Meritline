@@ -24,7 +24,10 @@ unsafe fn clancy_profile(base: usize, host: &Image) -> Result<(), &'static str> 
         (0x238, &[0x55,0x56,0x57,0x53,0x48,0x81,0xec,0x28,0x01,0x00,0x00,0x48,0x8d,0xac,0x24,0x80,0x00,0x00,0x00,0x48,0xc7,0x85,0xa0,0x00,0x00,0x00,0xfe,0xff,0xff,0xff,0x48,0x85,0xd2,0x0f,0x84,0xf4,0x00,0x00,0x00,0x4d,0x85,0xc0,0x0f,0x84,0xeb,0x00,0x00,0x00,0x4c,0x89,0xce,0x48,0x89,0xd7,0x8b,0x1a,0x48,0x83,0xc7,0x08,0x41,0x0f,0x10,0x00][..]),
     ] {
         let f=ptr(vt,off).ok_or("Clancy guest slot")?;
-        if !clancy_signature(host,f,signature) { return Err("Clancy guest slot profile"); }
+        if !clancy_signature(host,f,signature) {
+            if off != 0x80 || !mar_r49e_candidate(host,f) { return Err("Clancy guest slot profile"); }
+            log("PAUSE06 MAR R50 slot=0x80 candidate accepted; remaining legacy guards required");
+        }
     }
     let placed=ptr(base,0x75DF048).ok_or("Clancy placed device")?;
     let f=ptr(ptr(placed,0).ok_or("Clancy placed vtable")?,0x428).ok_or("Clancy placed slot")?;
@@ -43,7 +46,7 @@ unsafe fn clancy_profile(base: usize, host: &Image) -> Result<(), &'static str> 
         log(&format!("PAUSE06 R46B RIP offset={offset} target={target:#x} width={width} owned={owned} readable={readable}"));
         if !readable { return Err("Clancy data reference ownership"); }
     }
-    log("PAUSE06 R46B CLANCY ADAPTIVE PASS; live bridge and nine slot signatures verified");
+    log("PAUSE06 MAR R50 family1 PASS; bridge, data references and all nine slot guards passed");
     Ok(())
 }
 
