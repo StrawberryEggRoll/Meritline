@@ -13,7 +13,7 @@ A native, console-inspired achievement experience for compatible GTA VI PC runti
 
 **54 achievements · 1,000 Gamerscore · 14 languages**
 
-[What's new](#whats-new-in-v161) · [MAR](#meritline-adaptive-runtime) · [Installation](#installation) · [Features](#features) · [Compatibility](#compatibility) · [Build from source](#building-from-source) · [Community](#community)
+[What's new](#whats-new-in-v161) · [Installation](#installation) · [Features](#features) · [Build from source](#building-from-source) · [Community](#community)
 
 </div>
 
