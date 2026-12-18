@@ -285,10 +285,6 @@ Achievement progress and preferences are stored locally. Meritline does not requ
 
 ## License and Credits
 
-The underlying source code is licensed under the MIT License. See [LICENSE](LICENSE) for details.
-
-Meritline builds upon the original achievement implementation by [SumoNoir / Sumo1433](https://github.com/Sumo1433/larp-achievements).
-
 Achievement names and conditions were based on community-maintained GTA Wiki content licensed under CC BY-SA 3.0. Achievement artwork belongs to its respective copyright holders and is not covered by the MIT License.
 
 Button prompt artwork is based on the following Figma Community resources:
