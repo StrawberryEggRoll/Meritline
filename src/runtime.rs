@@ -47,10 +47,15 @@ fn capture_stats() -> [usize; 5] {
 static ORIG_BYTES: AtomicUsize = AtomicUsize::new(0);
 static ORIG_STRING: AtomicUsize = AtomicUsize::new(0);
 
+#[path = "mar/pause_observer.rs"]
+mod r48h_pause_observer;
 pub fn log(line: &str) {
     if let Ok(mut g) = LOG.lock() {
         if let Some(f) = g.as_mut() {
             let _ = writeln!(f, "[{}] {line}", now());
+            for report in r48h_pause_observer::observe(line) {
+                let _ = writeln!(f, "[{}] {report}", now());
+            }
             let _ = f.flush();
         }
     }

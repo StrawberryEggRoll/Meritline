@@ -46,6 +46,19 @@ static ATTEMPTED: AtomicBool = AtomicBool::new(false);
 static LAST_SKIP: Mutex<Option<&'static str>> = Mutex::new(None);
 static OWN: OnceLock<[(u32, NativeTexture); 2]> = OnceLock::new();
 
+// R48G phase 1: observational capability state, never authorizes native calls.
+static MAR_STATE: Mutex<Option<(&'static str, &'static str)>> = Mutex::new(None);
+static MAR_FIRST_PROBE: OnceLock<std::time::Instant> = OnceLock::new();
+fn mar_report(state: &'static str, reason: &'static str) {
+    let start = MAR_FIRST_PROBE.get_or_init(std::time::Instant::now);
+    if let Ok(mut last) = MAR_STATE.try_lock() {
+        if *last != Some((state, reason)) {
+            *last = Some((state, reason));
+            log(&format!("PAUSE06 MAR R48G capability=native_trophy state={state} reason={reason} probe_elapsed_ms={}", start.elapsed().as_millis()));
+        }
+    }
+}
+
 fn skip(reason: &'static str) {
     if let Ok(mut last) = LAST_SKIP.try_lock() {
         if *last != Some(reason) {
@@ -55,6 +68,7 @@ fn skip(reason: &'static str) {
     }
 }
 fn fail(reason: &str) {
+    mar_report("blocked", "native allocation or validation failed; restart required");
     log(&format!("PAUSE06 R35 NATIVE FAILED {reason}; no binding attempted; restart before retry"));
 }
 
@@ -97,134 +111,10 @@ fn stock_snapshot(base: usize) -> Option<Stock> {
     Some(Stock{root,key_ptr,val_ptr,objects,guests,view_base})
 }
 
-// R45Q: inspect the bridge without invoking unknown host code.
-static BRIDGE_AUDITED: AtomicBool = AtomicBool::new(false);
-fn bridge_owner(p:usize)->String {
-    unsafe { images() }.into_iter().find(|m|p>=m.base && p-m.base<m.size)
-        .map(|m|format!("{}+{:#x}",m.name,p-m.base)).unwrap_or_else(||"unmapped-module".into())
-}
-fn bridge_audit(base:usize) {
-    if BRIDGE_AUDITED.swap(true,O){return;}
-    let site=base+VIEW_WRITE;
-    let bytes=read::<32>(site);
-    log(&format!("PAUSE06 R45Q BRIDGE site={site:#x} owner={} bytes={bytes:02x?}",bridge_owner(site)));
-    if let Some(b)=bytes {
-        if b[0]==0xe9 || b[0]==0xe8 {
-            let rel=i32::from_le_bytes([b[1],b[2],b[3],b[4]]);
-            if let Some(target)=(site+5).checked_add_signed(rel as isize){
-                log(&format!("PAUSE06 R45Q TARGET address={target:#x} owner={} executable={} bytes={:02x?}",bridge_owner(target),unsafe { executable(target) },read::<32>(target)));
-            }
-        }
-    }
-    for (name,rva,offsets) in [("guest",0x8759D00usize,&[0x18usize,0x80,0x88,0x90,0xA0,0xA8,0x230,0x238][..]),("placed",0x75DF048usize,&[0x428usize][..])] {
-        let device=ptr(base,rva);
-        let vt=device.and_then(|p|ptr(p,0));
-        log(&format!("PAUSE06 R45Q DEVICE {name} device={device:?} vt={vt:?}"));
-        for &off in offsets {
-            if let Some(f)=vt.and_then(|p|ptr(p,off)) {
-                log(&format!("PAUSE06 R45Q SLOT {name} offset={off:#x} address={f:#x} owner={} executable={} bytes={:02x?}",bridge_owner(f),unsafe { executable(f) },read::<24>(f)));
-            }
-        }
-    }
-    log(&format!("PAUSE06 R45Q STOCK valid={}",stock_snapshot(base).is_some()));
-}
-
-// R45V: automatic exact Clancy 1.9.7 profile; unknown profiles fail closed.
-unsafe fn clancy_profile(base: usize, host: &Image) -> Result<(), &'static str> {
-    if host.size != 0x3bb9000 { return Err("Clancy image size"); }
-    let site = base + VIEW_WRITE;
-    let patch = read::<6>(site).ok_or("Clancy bridge unreadable")?;
-    if !executable(site) || patch[0] != 0xe9 || patch[5] != 0xcc {
-        log(&format!("PAUSE06 R45T BRIDGE REJECT site={site:#x} bytes={patch:02x?}"));
-        return Err("Clancy bridge signature");
-    }
-    let rel = i32::from_le_bytes([patch[1],patch[2],patch[3],patch[4]]);
-    let target = site.checked_add(5).and_then(|p|p.checked_add_signed(rel as isize)).ok_or("Clancy bridge address")?;
-    if !executable(target) || read::<6>(target) != Some([0xff,0x25,0,0,0,0]) { return Err("Clancy trampoline"); }
-    let dest = u64::from_le_bytes(read::<8>(target+6).ok_or("Clancy trampoline destination")?) as usize;
-    if dest.checked_sub(host.base) != Some(0xc78e0) || !executable(dest) { return Err("Clancy bridge destination"); }
-    let device = ptr(base,0x8759D00).ok_or("Clancy guest device")?;
-    let vt = ptr(device,0).ok_or("Clancy guest vtable")?;
-    for (off,rva) in [(0x18,0x3c6150),(0x80,0x5708d0),(0x88,0x656b20),(0x90,0x656c90),(0xa0,0x656c30),(0xa8,0x656bd0),(0x230,0x659c00),(0x238,0x659e20)] {
-        let f=ptr(vt,off).ok_or("Clancy guest slot")?;
-        if f.checked_sub(host.base)!=Some(rva) || !executable(f) { return Err("Clancy guest slot profile"); }
-    }
-    let placed=ptr(base,0x75DF048).ok_or("Clancy placed device")?;
-    let f=ptr(ptr(placed,0).ok_or("Clancy placed vtable")?,0x428).ok_or("Clancy placed slot")?;
-    if f.checked_sub(host.base)!=Some(0x768d30) || !executable(f) { return Err("Clancy placed slot profile"); }
-    // Preserve the exact R45U bridge signature validated in runtime tests.
-    if read::<128>(dest) != Some([0x55,0x41,0x57,0x41,0x56,0x56,0x57,0x53,0x48,0x81,0xec,0x78,0x01,0x00,0x00,0x48,0x8d,0xac,0x24,0x80,0x00,0x00,0x00,0x48,0xc7,0x85,0xf0,0x00,0x00,0x00,0xfe,0xff,0xff,0xff,0x8b,0x05,0xb8,0x83,0x9e,0x01,0x85,0xc0,0x0f,0x85,0x2e,0x06,0x00,0x00,0x4c,0x89,0xc7,0x48,0x89,0xd6,0x48,0x89,0xcb,0x48,0x89,0x55,0x68,0x48,0xc7,0x85,0xb8,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x48,0x8b,0x05,0x81,0x83,0x9e,0x01,0x48,0x8b,0x15,0x82,0x83,0x9e,0x01,0x48,0x03,0x90,0xc8,0x05,0x00,0x00,0x48,0x8d,0x8d,0xb8,0x00,0x00,0x00,0xff,0xd2,0x48,0x8b,0x85,0xb8,0x00,0x00,0x00,0x48,0x89,0x43,0x18,0x0f,0x57,0xc0,0x0f,0x29,0x85,0xd0,0x00,0x00,0x00,0x0f,0x29,0x85,0xc0,0x00]) { return Err("Clancy 1.9.7 bridge body mismatch"); }
-    log("PAUSE06 R45V CLANCY PROFILE PASS; automatic native factory enabled");
-    Ok(())
-}
-
-// R45W: exact LARP profile, independent of Clancy and Vodka.
-unsafe fn larp_profile(base: usize, host: &Image) -> Result<(), &'static str> {
-    if host.size != 0x330a000 { return Err("LARP image size"); }
-    let site = base + VIEW_WRITE;
-    let patch = read::<6>(site).ok_or("LARP bridge unreadable")?;
-    if !executable(site) || patch[0] != 0xe9 || patch[5] != 0xcc {
-        log(&format!("PAUSE06 R45T BRIDGE REJECT site={site:#x} bytes={patch:02x?}"));
-        return Err("LARP bridge signature");
-    }
-    let rel = i32::from_le_bytes([patch[1],patch[2],patch[3],patch[4]]);
-    let target = site.checked_add(5).and_then(|p|p.checked_add_signed(rel as isize)).ok_or("LARP bridge address")?;
-    if !executable(target) || read::<6>(target) != Some([0xff,0x25,0,0,0,0]) { return Err("LARP trampoline"); }
-    let dest = u64::from_le_bytes(read::<8>(target+6).ok_or("LARP trampoline destination")?) as usize;
-    if dest.checked_sub(host.base) != Some(0xbe040) || !executable(dest) { return Err("LARP bridge destination"); }
-    let device = ptr(base,0x8759D00).ok_or("LARP guest device")?;
-    let vt = ptr(device,0).ok_or("LARP guest vtable")?;
-    for (off,rva) in [(0x18,0x3371d0),(0x80,0x3870e0),(0x88,0x4f17a0),(0x90,0x4f1910),(0xa0,0x4f18b0),(0xa8,0x4f1850),(0x230,0x4f42d0),(0x238,0x4f44f0)] {
-        let f=ptr(vt,off).ok_or("LARP guest slot")?;
-        if f.checked_sub(host.base)!=Some(rva) || !executable(f) { return Err("LARP guest slot profile"); }
-    }
-    let placed=ptr(base,0x75DF048).ok_or("LARP placed device")?;
-    let f=ptr(ptr(placed,0).ok_or("LARP placed vtable")?,0x428).ok_or("LARP placed slot")?;
-    if f.checked_sub(host.base)!=Some(0x3e94c0) || !executable(f) { return Err("LARP placed slot profile"); }
-    // Exact bridge prefix from the supplied LARP executable.
-    if read::<128>(dest) != Some([0x55,0x41,0x57,0x41,0x56,0x56,0x57,0x53,0x48,0x81,0xec,0x78,0x01,0x00,0x00,0x48,0x8d,0xac,0x24,0x80,0x00,0x00,0x00,0x48,0xc7,0x85,0xf0,0x00,0x00,0x00,0xfe,0xff,0xff,0xff,0x8b,0x05,0xf8,0xab,0x16,0x01,0x85,0xc0,0x0f,0x85,0x36,0x06,0x00,0x00,0x4c,0x89,0xc7,0x48,0x89,0xd6,0x48,0x89,0xcb,0x48,0x89,0x55,0x68,0x48,0xc7,0x85,0xb8,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x48,0x8b,0x05,0xc1,0xab,0x16,0x01,0x48,0x8b,0x15,0xc2,0xab,0x16,0x01,0x48,0x03,0x90,0xc8,0x05,0x00,0x00,0x48,0x8d,0x8d,0xb8,0x00,0x00,0x00,0xff,0xd2,0x48,0x8b,0x85,0xb8,0x00,0x00,0x00,0x48,0x89,0x43,0x18,0x0f,0x57,0xc0,0x0f,0x29,0x85,0xd0,0x00,0x00,0x00,0x0f,0x29,0x85,0xc0,0x00]) { return Err("LARP supplied build bridge body mismatch"); }
-    log("PAUSE06 R45W LARP PROFILE PASS; automatic native factory enabled");
-    Ok(())
-}
-
-unsafe fn guards(base: usize) -> Result<(), &'static str> {
-    // Exact prefixes of functions from the supplied R28D trace.
-    if !executable(base+FACTORY) ||
-        read::<5>(base+FACTORY) != Some([0xE9,0x4B,0x70,0x14,0xFB]) ||
-        !executable(base+FACTORY_BODY) ||
-        read::<16>(base+FACTORY_BODY) != Some([0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x83,0xEC,0x68]) ||
-        !executable(base+CREATE_RESOURCE) ||
-        read::<16>(base+CREATE_RESOURCE) != Some([0x41,0x57,0x41,0x56,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x81,0xEC,0xE0,0,0]) {
-        return Err("factory signatures");
-    }
-    // Validate the observed caller supplying initial data, map=2, bind=8.
-    if read::<13>(base+0x2258D41) != Some([0xC7,0x44,0x24,0x28,0x08,0,0,0,0xE8,0x12,0xC1,0xFA,0x02]) {
-        return Err("initial-data call signature");
-    }
-    if let Some(host)=images().into_iter().find(|m|m.name=="clancy.exe") {
-        return clancy_profile(base,&host);
-    }
-    if let Some(host)=images().into_iter().find(|m|m.name=="larp.exe") {
-        return larp_profile(base,&host);
-    }
-    // Vodka's guest view writer is patched to its HLE bridge. Require that
-    // exact patch and an executable destination; never use the original body.
-    if !executable(base+VIEW_WRITE) ||
-        read::<6>(base+VIEW_WRITE) != Some([0xE9,0x7B,0x0C,0xFA,0xFA,0xCC]) ||
-        !executable(base-0x3FE50) { return Err("guest view bridge"); }
-    let host=images().into_iter().find(|m|m.name=="vodka.exe").ok_or("Vodka host required")?;
-    let device=ptr(base,0x8759D00).ok_or("guest device pointer")?;
-    let vt=ptr(device,0).ok_or("guest device class")?;
-    for offset in [0x18,0x80,0x88,0x90,0xA0,0xA8,0x230,0x238] {
-        let f=ptr(vt,offset).ok_or("guest device slot")?;
-        if f<host.base || f-host.base>=host.size || !executable(f) { return Err("guest device slot ownership"); }
-    }
-    let placed=ptr(base,0x75DF048).ok_or("placed resource device")?;
-    let placed_vt=ptr(placed,0).ok_or("placed resource device class")?;
-    let f=ptr(placed_vt,0x428).ok_or("placed resource slot")?;
-    if !executable(f) { return Err("placed resource device unavailable"); }
-    Ok(())
-}
+include!("mar/diagnostics.rs");
+include!("mar/validation.rs");
+include!("mar/graphics.rs");
+include!("mar/capabilities.rs");
 
 // R28D caller 0x2258D49 and 0x1B78B6F: 10 arguments.
 // Placement is a native 37-byte initial-data record, zero-padded to 48.
@@ -268,12 +158,16 @@ unsafe fn create(base: usize, pixels: &'static Pixels, name: &str, stock: &Stock
 
 pub(super) unsafe fn ensure(base: usize, ui_thread: u32) {
     if ATTEMPTED.load(O) { return; }
-    if GetCurrentThreadId() != ui_thread { skip("UI callback thread"); return; }
-    if super::index_r28b(base).is_none() { skip("private index"); return; }
+    if GetCurrentThreadId() != ui_thread { mar_report("pending", "UI callback thread"); skip("UI callback thread"); return; }
+    if super::index_r28b(base).is_none() { mar_report("pending", "private index"); skip("private index"); return; }
     if !images().iter().any(|m|m.name=="clancy.exe") { bridge_audit(base); }
-    if let Err(reason)=guards(base) { skip(reason); return; }
-    let Some(stock)=stock_snapshot(base) else { skip("stock dictionary or descriptors"); return; };
+    match guards(base) {
+        Ok(()) => log("PAUSE06 MAR R48D graphics=verified; native factory eligible"),
+        Err(reason) => { mar_report(if matches!(reason, "MAR guest device" | "MAR guest vtable" | "MAR guest slot" | "MAR graphics owner missing") { "pending" } else { "blocked" }, reason); log(&format!("PAUSE06 MAR R48D graphics=blocked reason={reason}")); skip(reason); return; }
+    }
+    let Some(stock)=stock_snapshot(base) else { mar_report("pending", "stock dictionary or descriptors"); skip("stock dictionary or descriptors"); return; };
     if ATTEMPTED.swap(true,O) { return; }
+    mar_report("pending", "verified factory; allocation in progress");
     log("PAUSE06 R35 NATIVE BEGIN factory signature pass; stock 46/46; guest stock 12/12");
     let normal=match create(base,&NORMAL,"normal",&stock) {
         Ok(value)=>value, Err(reason)=>{fail(reason);return;}
@@ -290,6 +184,7 @@ pub(super) unsafe fn ensure(base: usize, ui_thread: u32) {
     if OWN.set([(private_icons::NORMAL,normal),(private_icons::FOCUS,focus)]).is_err() {
         fail("private native index already set");return;
     }
+    mar_report("available", "two validated native textures; bank registration separate");
     log("PAUSE06 R35 NATIVE READY textures=2 guest_views=2 stock=46/46 unchanged; private native keys=2; native bank registration pending");
 }
 
