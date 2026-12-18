@@ -22,7 +22,7 @@ Meritline brings real-time achievement tracking, console-inspired notifications,
 **One DLL. No external launcher. No ScriptHook VI dependency.**
 
 <p align="center">
-  <a href="https://youtu.be/UnJ4ZSbAi5M">
+  <a href="https://youtu.be/sxliLSdaMH4">
     <img src=".github/showcase.png" width="1795" alt="Watch Meritline Showcase">
   </a>
 </p>
