@@ -89,7 +89,7 @@ Meritline reads the game's own playtime statistic on verified builds, without mo
 Choose between Meritline, Xbox Series X|S, PlayStation 5 and PlayStation 4 notification styles, with dedicated sounds, rarity animations and configurable position, duration and volume.
 
 <p align="center">
-  <img src=".github/meritline-notifications-animated.svg" alt="Meritline notification styles" width="900">
+  <img src=".github/meritline-notifications-animated.svg" alt="Meritline notification styles" width="1795">
 </p>
 
 Console notification styles use an isolated WebView2 helper embedded in the DLL. The Hub itself is rendered natively.
