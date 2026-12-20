@@ -10,11 +10,13 @@ pub const ROW_W:f32=759.;
 pub const ROW_Y:f32=221.;
 pub const STEP:f32=84.;
 pub const ROW_H:f32=78.;
-pub const TABS:[(f32,f32);5]=[(92.,116.),(214.,216.),(436.,180.),(622.,127.),(755.,176.)];
-pub const SUPPORT_TAB:usize=4;
+pub const TABS:[(f32,f32);6]=[(92.,116.),(214.,216.),(436.,180.),(622.,127.),(755.,225.),(986.,176.)];
+pub const SUPPORT_TAB:usize=5;
+pub const SETTINGS_TAB:usize=4;
+pub const SETTINGS_ROWS:usize=18;
 pub const COMMUNITY_URL:&str=include_str!("community-url.txt");
 pub const QR_SIDE:usize=410;
-pub const QR_RGB:&[u8;QR_SIDE*QR_SIDE*3]=include_bytes!("community-qr.rgb");
+
 pub fn pause_platform(device:u8,prompt_mode:usize,fallback_ps:bool)->bool{
     match prompt_mode{1=>false,2=>true,_=>match device{1=>false,2|3=>true,_=>fallback_ps}}
 }
@@ -121,7 +123,7 @@ pub fn moved(n:usize,page:usize,row:usize,step:i32)->(usize,usize){
     let next=if step<0{i.saturating_sub(step.unsigned_abs() as usize)}else{i.saturating_add(step as usize)};
     split(n,next)
 }
-pub fn filter_step(index:usize,next:bool)->usize{(index+if next{1}else{4})%5}
+pub fn filter_step(index:usize,next:bool)->usize{(index+if next{1}else{TABS.len()-1})%TABS.len()}
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -177,8 +179,8 @@ mod tests{
         assert!(!pause_platform(1,0,true));assert!(pause_platform(1,2,false));
         assert!(!pause_platform(2,1,true));
         assert_eq!(COMMUNITY_URL,"https://fluxer.gg/rHJRWvaw");
-        assert_eq!(QR_RGB.len(),410*410*3);
-        assert_eq!(tab_hit(820.,116.),Some(SUPPORT_TAB));
+        assert_eq!(super::super::packed_rgb::qr().len(),410*410*3);
+        assert_eq!(tab_hit(1060.,116.),Some(SUPPORT_TAB));
     }
     #[test]fn cursor_crosses_pages_without_losing_selection(){
         assert_eq!(moved(54,0,7,1),(1,0));assert_eq!(moved(54,1,0,-1),(0,7));
@@ -190,6 +192,22 @@ mod tests{
         assert_eq!(row_hit(100.,300.),None);assert_eq!(row_hit(100.,309.),Some(1));
         assert_eq!(row_hit(900.,309.),None);assert_eq!(row_hit(100.,221.+7.*84.+20.),Some(7));
         for (i,(l,w)) in TABS.into_iter().enumerate(){assert_eq!(tab_hit(l+w/2.,116.),Some(i));}
-        assert_eq!(tab_hit(1200.,116.),None);assert_eq!(filter_step(0,false),4);assert_eq!(filter_step(3,true),4);assert_eq!(filter_step(4,true),0);
+        assert_eq!(tab_hit(1200.,116.),None);assert_eq!(filter_step(0,false),5);assert_eq!(filter_step(3,true),4);assert_eq!(filter_step(4,true),5);assert_eq!(filter_step(5,true),0);
     }
+}
+
+// Shared scroll geometry for the settings list, including section headers.
+pub const SETTINGS_BOTTOM:f32=821.;
+pub fn settings_start(selected:usize)->usize{
+    let selected=selected.min(SETTINGS_ROWS-1);
+    let mut start=0;
+    while settings_y(start,selected)+72.>SETTINGS_BOTTOM {start+=1;}
+    start
+}
+pub fn settings_group(i:usize)->usize{if i<7{0}else if i<15{1}else{2}}
+pub fn settings_y(start:usize,i:usize)->f32{221.+(i-start) as f32*76.+(settings_group(i)-settings_group(start)) as f32*54.}
+pub fn settings_hit(selected:usize,x:f32,y:f32)->Option<usize>{
+    if !(47.0..1000.0).contains(&x){return None;}
+    let start=settings_start(selected);
+    (start..SETTINGS_ROWS).find(|&i|{let top=settings_y(start,i);top+72.<=SETTINGS_BOTTOM&&(top..top+72.).contains(&y)})
 }

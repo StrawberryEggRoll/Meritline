@@ -46,6 +46,19 @@ static ATTEMPTED: AtomicBool = AtomicBool::new(false);
 static LAST_SKIP: Mutex<Option<&'static str>> = Mutex::new(None);
 static OWN: OnceLock<[(u32, NativeTexture); 2]> = OnceLock::new();
 
+// R48G phase 1: observational capability state, never authorizes native calls.
+static MAR_STATE: Mutex<Option<(&'static str, &'static str)>> = Mutex::new(None);
+static MAR_FIRST_PROBE: OnceLock<std::time::Instant> = OnceLock::new();
+fn mar_report(state: &'static str, reason: &'static str) {
+    let start = MAR_FIRST_PROBE.get_or_init(std::time::Instant::now);
+    if let Ok(mut last) = MAR_STATE.try_lock() {
+        if *last != Some((state, reason)) {
+            *last = Some((state, reason));
+            log(&format!("PAUSE06 MAR R48G capability=native_trophy state={state} reason={reason} probe_elapsed_ms={}", start.elapsed().as_millis()));
+        }
+    }
+}
+
 fn skip(reason: &'static str) {
     if let Ok(mut last) = LAST_SKIP.try_lock() {
         if *last != Some(reason) {
@@ -55,6 +68,7 @@ fn skip(reason: &'static str) {
     }
 }
 fn fail(reason: &str) {
+    mar_report("blocked", "native allocation or validation failed; restart required");
     log(&format!("PAUSE06 R35 NATIVE FAILED {reason}; no binding attempted; restart before retry"));
 }
 
@@ -97,38 +111,10 @@ fn stock_snapshot(base: usize) -> Option<Stock> {
     Some(Stock{root,key_ptr,val_ptr,objects,guests,view_base})
 }
 
-unsafe fn guards(base: usize) -> Result<(), &'static str> {
-    // Exact prefixes of functions from the supplied R28D trace.
-    if !executable(base+FACTORY) ||
-        read::<5>(base+FACTORY) != Some([0xE9,0x4B,0x70,0x14,0xFB]) ||
-        !executable(base+FACTORY_BODY) ||
-        read::<16>(base+FACTORY_BODY) != Some([0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x83,0xEC,0x68]) ||
-        !executable(base+CREATE_RESOURCE) ||
-        read::<16>(base+CREATE_RESOURCE) != Some([0x41,0x57,0x41,0x56,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x81,0xEC,0xE0,0,0]) {
-        return Err("factory signatures");
-    }
-    // Validate the observed caller supplying initial data, map=2, bind=8.
-    if read::<13>(base+0x2258D41) != Some([0xC7,0x44,0x24,0x28,0x08,0,0,0,0xE8,0x12,0xC1,0xFA,0x02]) {
-        return Err("initial-data call signature");
-    }
-    // Vodka's guest view writer is patched to its HLE bridge. Require that
-    // exact patch and an executable destination; never use the original body.
-    if !executable(base+VIEW_WRITE) ||
-        read::<6>(base+VIEW_WRITE) != Some([0xE9,0x7B,0x0C,0xFA,0xFA,0xCC]) ||
-        !executable(base-0x3FE50) { return Err("guest view bridge"); }
-    let host=images().into_iter().find(|m|m.name=="vodka.exe").ok_or("Vodka host required")?;
-    let device=ptr(base,0x8759D00).ok_or("guest device pointer")?;
-    let vt=ptr(device,0).ok_or("guest device class")?;
-    for offset in [0x18,0x80,0x88,0x90,0xA0,0xA8,0x230,0x238] {
-        let f=ptr(vt,offset).ok_or("guest device slot")?;
-        if f<host.base || f-host.base>=host.size || !executable(f) { return Err("guest device slot ownership"); }
-    }
-    let placed=ptr(base,0x75DF048).ok_or("placed resource device")?;
-    let placed_vt=ptr(placed,0).ok_or("placed resource device class")?;
-    let f=ptr(placed_vt,0x428).ok_or("placed resource slot")?;
-    if !executable(f) { return Err("placed resource device unavailable"); }
-    Ok(())
-}
+include!("mar/diagnostics.rs");
+include!("mar/validation.rs");
+include!("mar/graphics.rs");
+include!("mar/capabilities.rs");
 
 // R28D caller 0x2258D49 and 0x1B78B6F: 10 arguments.
 // Placement is a native 37-byte initial-data record, zero-padded to 48.
@@ -172,11 +158,16 @@ unsafe fn create(base: usize, pixels: &'static Pixels, name: &str, stock: &Stock
 
 pub(super) unsafe fn ensure(base: usize, ui_thread: u32) {
     if ATTEMPTED.load(O) { return; }
-    if GetCurrentThreadId() != ui_thread { skip("UI callback thread"); return; }
-    if super::index_r28b(base).is_none() { skip("private index"); return; }
-    if let Err(reason)=guards(base) { skip(reason); return; }
-    let Some(stock)=stock_snapshot(base) else { skip("stock dictionary or descriptors"); return; };
+    if GetCurrentThreadId() != ui_thread { mar_report("pending", "UI callback thread"); skip("UI callback thread"); return; }
+    if super::index_r28b(base).is_none() { mar_report("pending", "private index"); skip("private index"); return; }
+    if !images().iter().any(|m|m.name=="clancy.exe") { bridge_audit(base); }
+    match guards(base) {
+        Ok(()) => log("PAUSE06 MAR R48D graphics=verified; native factory eligible"),
+        Err(reason) => { mar_report(if matches!(reason, "MAR guest device" | "MAR guest vtable" | "MAR guest slot" | "MAR graphics owner missing") { "pending" } else { "blocked" }, reason); log(&format!("PAUSE06 MAR R48D graphics=blocked reason={reason}")); skip(reason); return; }
+    }
+    let Some(stock)=stock_snapshot(base) else { mar_report("pending", "stock dictionary or descriptors"); skip("stock dictionary or descriptors"); return; };
     if ATTEMPTED.swap(true,O) { return; }
+    mar_report("pending", "verified factory; allocation in progress");
     log("PAUSE06 R35 NATIVE BEGIN factory signature pass; stock 46/46; guest stock 12/12");
     let normal=match create(base,&NORMAL,"normal",&stock) {
         Ok(value)=>value, Err(reason)=>{fail(reason);return;}
@@ -193,6 +184,7 @@ pub(super) unsafe fn ensure(base: usize, ui_thread: u32) {
     if OWN.set([(private_icons::NORMAL,normal),(private_icons::FOCUS,focus)]).is_err() {
         fail("private native index already set");return;
     }
+    mar_report("available", "two validated native textures; bank registration separate");
     log("PAUSE06 R35 NATIVE READY textures=2 guest_views=2 stock=46/46 unchanged; private native keys=2; native bank registration pending");
 }
 
@@ -209,4 +201,25 @@ pub(super) fn native_objects(base:usize)->Option<[usize;2]>{
 }
 pub(super) fn stock_valid(base:usize,root:usize)->bool{
     stock_snapshot(base).is_some_and(|s|s.root==root)
+}
+
+// R45N: read-only descriptor audit. No GPU calls or cache writes.
+pub(super) fn audit(base:usize, scene:usize, focused:Option<bool>){
+    let Some(entries)=OWN.get() else{return;};
+    let pool=ptr(base,0xA943AA8);
+    for (key,v) in entries {
+        let guest=ptr(v.view,0x18);
+        let bytes=guest.and_then(|g|read::<32>(g));
+        let valid=pool.zip(guest).is_some_and(|(b,g)|guest_view_valid(b,g));
+        let index=pool.zip(guest).and_then(|(b,g)|g.checked_sub(b)).map(|d|d/32);
+        let linked=ptr(v.object,0x28)==Some(v.view)&&ptr(v.view,8)==Some(v.object);
+        log(&format!("PAUSE06 R45N DESCRIPTOR scene={scene} focused={focused:?} key={key:08x} linked={linked} valid={valid} original_guest={:#x} guest={guest:?} index={index:?} resource={:?} refs={:?} bytes={bytes:02x?}",v.guest,ptr(v.object,0x20),half(v.object,0x46)));
+    }
+    if let Some(stock)=stock_snapshot(base){
+        for (i,key) in private_icons::KEYS.iter().enumerate(){
+            if ![0x54853f96,0xfb7201db,0xeeef2841,0xb832f9a3].contains(key){continue;}
+            let g=stock.guests[i];
+            log(&format!("PAUSE06 R45N STOCK scene={scene} key={key:08x} guest={g:#x} bytes={:02x?}",read::<32>(g)));
+        }
+    }
 }

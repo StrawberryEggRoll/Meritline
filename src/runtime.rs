@@ -1,5 +1,13 @@
 //! In the game: hooks the title's libHttpClient import slots to read achievement updates,
 //! keeps the progress file, and shows the toast and the list in topmost windows over the game.
+mod cfg_remap {
+    #[derive(Clone,Copy,Debug,PartialEq,Eq)]
+    pub enum Candidate { Empty, Key(usize), ReadyKey(usize), ReadyPad(u16) }
+    pub fn proposal(mut p:crate::settings::Preferences,row:usize,c:Candidate)->Option<crate::settings::Preferences>{
+        match (row,c){(0,Candidate::ReadyPad(v))=>p.controller=v,(1,Candidate::ReadyKey(v))=>p.shortcut=v,(2,Candidate::ReadyPad(v))=>p.achievements_pad=v,(3,Candidate::ReadyKey(v))=>p.achievements_key=v,(4,Candidate::ReadyPad(v))=>p.settings_pad=v,(5,Candidate::ReadyKey(v))=>p.settings_key=v,_=>return None};
+        p.shortcuts_valid().then_some(p)
+    }
+}
 use crate::draw::{self, Canvas};
 #[path="input_lock.rs"]
 mod input_lock;
@@ -39,10 +47,15 @@ fn capture_stats() -> [usize; 5] {
 static ORIG_BYTES: AtomicUsize = AtomicUsize::new(0);
 static ORIG_STRING: AtomicUsize = AtomicUsize::new(0);
 
+#[path = "mar/pause_observer.rs"]
+mod r48h_pause_observer;
 pub fn log(line: &str) {
     if let Ok(mut g) = LOG.lock() {
         if let Some(f) = g.as_mut() {
             let _ = writeln!(f, "[{}] {line}", now());
+            for report in r48h_pause_observer::observe(line) {
+                let _ = writeln!(f, "[{}] {report}", now());
+            }
             let _ = f.flush();
         }
     }
@@ -462,6 +475,7 @@ fn ui(rx: Receiver<(u32, u32)>) {
     let mut toast_last_frame: Option<(i32,i32,u8)> = None;
     let mut prev_keys = [false; 18];
     let mut prev_settings_key=false;
+    let mut hub_remap:Option<(Instant,usize,bool,cfg_remap::Candidate,crate::settings::PadCapture)>=None;
     let mut capture_settings=0usize;
     let mut prev_achievements_key=false;
     let mut prev_shortcut=false;
@@ -609,7 +623,7 @@ fn ui(rx: Receiver<(u32, u32)>) {
         let pad_down = |mask: u16| focused && cfg::controller_edge(mask,b,prev_pad);
         // A physical Sony pad and its virtual XInput mirror may report
         // the same shoulder on different polls. Coalesce held state.
-        let pause_tab_down=|mask:u16| focused&&b.iter().any(|v|*v&mask==mask)&&!prev_pad.iter().any(|v|*v&mask==mask);
+        let pause_tab_down=|mask:u16| mask!=0&&focused&&list_open&&hub_open&&b.iter().any(|v|*v&mask==mask)&&!prev_pad.iter().any(|v|*v&mask==mask);
         let pad_binding=cfg::effective_controller(prefs.controller,guide_available);
         // Physical and virtual DS4Windows Guide reports may arrive on different polls.
         let any_home=b.iter().any(|v|v&PAD_GUIDE!=0);
@@ -621,12 +635,12 @@ fn ui(rx: Receiver<(u32, u32)>) {
         let shortcut_held=cfg::shortcut_held(prefs.shortcut,mods,win,key);
         let keyboard_pressed=focused&&shortcut_held&&!prev_shortcut;
         let settings_key_held=cfg::shortcut_held(prefs.settings_key,mods,win,key);
-        let settings_pressed=focused&&settings_key_held&&!prev_settings_key;
+        let settings_pressed=focused&&list_open&&hub_open&&settings_key_held&&!prev_settings_key;
         let settings_pad=cfg::settings_pad_available(prefs.settings_pad,guide_available);
-        let settings_pad_pressed=pad_down(settings_pad);
+        let settings_pad_pressed=pause_tab_down(settings_pad);
         let achievements_held=cfg::shortcut_held(prefs.achievements_key,mods,win,key);
-        let achievements_pressed=focused&&achievements_held&&!prev_achievements_key;
-        let achievements_pad_pressed=pad_down(cfg::settings_pad_available(prefs.achievements_pad,guide_available));
+        let achievements_pressed=focused&&list_open&&hub_open&&achievements_held&&!prev_achievements_key;
+        let achievements_pad_pressed=pause_tab_down(cfg::settings_pad_available(prefs.achievements_pad,guide_available));
         let mut preview_requested=false;
         // A settings row to apply: (page, row, direction). Theme rows act on files, so they
         // are applied here instead of in Preferences::change_page.
@@ -651,7 +665,34 @@ fn ui(rx: Receiver<(u32, u32)>) {
         let pad_edge=(0..b.len()).any(|i|b[i]&!prev_pad[i]&cfg::DIGITAL!=0);
         let next_hint=if focused && pad_edge {true} else if focused&&(keyboard_pressed||settings_pressed||achievements_pressed||mouse!=0||(0..keys.len()).any(|i|pressed(i))){false}else{controller_hint};
         if next_hint!=controller_hint {controller_hint=next_hint;list_dirty=true;}
-        if native_quiet {
+        let remap_was_active=hub_remap.is_some();
+        if let Some((start,row,mut armed,mut candidate,mut pc))=hub_remap {
+            use cfg_remap::Candidate as C;
+            let footer=hub_clicked.and_then(|(x,y)|hub.remap_footer(x,y));
+            let down:Vec<usize>=(0x30..=0x87).filter(|&vk|cfg::candidate(vk)&&key(vk as i32)).collect();
+            let neutral=down.is_empty()&&mods==0&&!win&&!key(0x0d)&&!key(0x1b)&&b.iter().all(|v|*v==0)&&!key(1);
+            let cancel=!focused||native_quiet||!list_open||!hub_open||hub.pause_settings_row()!=Some(row)||pressed(16)||pressed(15)||pad_down(0x2000)||footer==Some(false)||start.elapsed()>Duration::from_secs(30);
+            let mut done=cancel;
+            if !done {
+                if !armed {if neutral{armed=true;}}
+                else if row%2==0 {
+                    match pc.sample(b){
+                        cfg::PadResult::Save(v)=>{candidate=C::ReadyPad(v);},
+                        cfg::PadResult::Cancel=>done=true,
+                        cfg::PadResult::Invalid=>{hub.remap_text=Some(crate::locale::interface("Invalid button. Try again").into());},
+                        cfg::PadResult::Wait=>{},
+                    }
+                } else if let C::Key(v)=candidate {
+                    if neutral{candidate=C::ReadyKey(v);}
+                } else if down.len()==1&&!win {candidate=C::Key(mods|down[0]);}
+                if !done && matches!(candidate,C::ReadyKey(_)|C::ReadyPad(_)) {
+                    if let Some(next)=cfg_remap::proposal(prefs,row,candidate){prefs=next;done=true;}
+                    else{candidate=C::Empty;pc=cfg::PadCapture::default();armed=false;hub.remap_text=Some(crate::locale::interface("Conflict / invalid. Try again").into());}
+                }
+            }
+            if done{hub_remap=None;hub.remap_text=None;}else{hub_remap=Some((start,row,armed,candidate,pc));}
+            list_dirty=true;
+        } else if native_quiet {
             // Ignore pending input from the focus-loss/resume interval.
             // Edge detectors below still sample the physical input.
         } else if focused && rect.is_some() && !list_open && pause_lifecycle::take_hub_request() {
@@ -695,15 +736,17 @@ fn ui(rx: Receiver<(u32, u32)>) {
                     else if !capture_error {capture_error=true;list_dirty=true;}
                 }
             }
-        } else if pressed(15) && !native_pause_origin { // reserved recovery chord; opens Settings even if Guide is disabled.
-            hub_open=false;hub.leave();
-            list_open=true; settings_open=true; settings_page=0; settings_row=0; list_dirty=true;
-            log("settings recovery shortcut");
-        } else if (controller_pressed || keyboard_pressed) && release_deadline.is_none() {
-            hub_open=false;hub.leave();
-            list_open = !list_open; settings_open=false; list_dirty=true;
-            let source=if controller_pressed {"controller shortcut"} else {"keyboard"};
-            log(&format!("menu toggle: open={list_open} source={source}"));
+        } else if focused && rect.is_some() && release_deadline.is_none() && (pressed(15) || controller_pressed || keyboard_pressed) {
+            if list_open && !pressed(15) && (controller_pressed || keyboard_pressed) {
+                list_open=false;hub_open=false;hub.leave();
+            } else {
+                if !list_open {hub.swap_view(&mut pause_hub);hub.leave();hub.pause_auto_check();}
+                native_pause_origin=true;hub_open=true;list_open=true;settings_open=false;hub_motion=None;
+                hub.set_pause_tab(if pressed(15){4}else{0});
+                input_lock::native_context(game,false,true);
+            }
+            list_dirty=true;
+            log(&format!("native hub shortcut: open={list_open}"));
         } else if list_open && hub_motion.is_some() {
             // A moving surface has no stable hit targets. Global close/recovery above remain available.
         } else if list_open && !native_pause_origin && ((!hub_open || !hub.editing) && (nav_click.is_some() || settings_pressed||settings_pad_pressed||achievements_pressed||achievements_pad_pressed)) {
@@ -738,9 +781,25 @@ fn ui(rx: Receiver<(u32, u32)>) {
                     // The pause-only hub has five tabs and a list/detail
                     // cursor. Its controls never open the sidebar's keyboard.
                     if back{hub.action(HA::Back,&progress,ps,can_type)}
+                    else if !hub.editing && (settings_pressed || settings_pad_pressed || achievements_pressed || achievements_pad_pressed) {
+                        hub.action(if settings_pressed || settings_pad_pressed {HA::Right} else {HA::Left},&progress,ps,can_type)
+                    }
+                    else if hub.pause_settings_row().is_some() && (hub_clicked.is_some() || pressed(11)||pressed(12)||pad_down(0x4)||pad_down(0x8)||pressed(13)||pad_down(0x1000)) {
+                        let mut target=None;let mut dir=1;let mut slider=None;
+                        if let Some((x,y))=hub_clicked{
+                            if let Some(i)=hub.pause_settings_click(x,y){
+                                if i<6{target=Some(i);}
+                                else if i==9&& (640. ..=845.).contains(&x){slider=Some((i,((x-650.)/185.).clamp(0.,1.)));}
+                                else if matches!(i,7|8|14|17)|| (matches!(i,6|10|11|12|13|15|16)&&x>=920.){target=Some(i);dir=if x<960.&&matches!(i,6|10|11|12|13|15|16){-1}else{1};}
+                            }else if hub.remap_footer(x,y)==Some(true){target=hub.pause_settings_row();}else{let _=hub.click(x,y,&progress,ps,can_type);}
+                        }else{target=hub.pause_settings_row();dir=if pressed(11)||pad_down(0x4){-1}else{1};}
+                        if let Some((i,t))=slider{match i{9=>prefs.volume=(t*4.).round() as usize,_=>{}}}
+                        if let Some(i)=target{match i{0..=5=>{if hub_clicked.is_some()||pressed(13)||pad_down(0x1000){hub_remap=Some((Instant::now(),i,false,cfg_remap::Candidate::Empty,cfg::PadCapture::default()));hub.remap_text=Some(if i%2==0{crate::locale::interface("Press a button...")}else{crate::locale::interface("Press a key...")}.into());}},6=>apply=Some((1,6,dir)),7=>apply=Some((2,0,dir)),8=>apply=Some((2,1,dir)),9=>apply=Some((2,2,dir)),10=>apply=Some((2,4,dir)),11=>apply=Some((2,5,dir)),12=>apply=Some((2,6,dir)),13=>apply=Some((2,7,dir)),14=>{if hub_clicked.is_some()||pressed(13)||pad_down(0x1000){preview_requested=true;}},15=>apply=Some((3,5,dir)),16=>apply=Some((3,cfg::THEME_ROW,dir)),17=>{if hub_clicked.is_some()||pressed(13)||pad_down(0x1000){apply=Some((3,cfg::FOLDER_ROW,dir));}},_=>{}}}
+                        HO::Changed
+                    }
                     else if let Some((x,y))=hub_clicked{hub.click(x,y,&progress,ps,can_type)}
-                    else if pause_tab_down(0x100)||pressed(11){hub.action(HA::Left,&progress,ps,can_type)}
-                    else if pause_tab_down(0x200)||pressed(12){hub.action(HA::Right,&progress,ps,can_type)}
+                    else if pressed(11){hub.action(HA::Left,&progress,ps,can_type)}
+                    else if pressed(12){hub.action(HA::Right,&progress,ps,can_type)}
                     else if pressed(1)||pad_down(0x4){hub.action(HA::Prev,&progress,ps,can_type)}
                     else if pressed(2)||pad_down(0x8){hub.action(HA::Next,&progress,ps,can_type)}
                     else if pressed(9)||pad_down(0x1){hub.action(HA::Up,&progress,ps,can_type)}
@@ -870,7 +929,7 @@ fn ui(rx: Receiver<(u32, u32)>) {
         // Replay the real toast locally without modifying achievement state.
         // Keep the same queue and rendering/audio path, even with the drawer open.
         // Ignore repeat presses while a real or preview toast is pending/visible.
-        if preview_requested || (capture.is_none() && pad_capture.is_none() && pressed(3)) {
+        if preview_requested || (!remap_was_active && hub_remap.is_none() && capture.is_none() && pad_capture.is_none() && pressed(3)) {
             if rect.is_none() || toast.is_some() || pending_console.is_some() || web_clip.is_some() || !queue.is_empty() {
                 log("toast preview skipped: game window unavailable or toast busy");
             } else {
@@ -915,7 +974,7 @@ fn ui(rx: Receiver<(u32, u32)>) {
                 let rows=draw::ThemeRow{name:&themes.theme().name,file:themes.name(),folder_error:theme_folder_error};
                 let canvas=if hub_open {
                     let g=draw::dashboard::Geometry::for_session(cw,ch,native_pause_origin);
-                    draw::dashboard::render(&hub,&progress,&icons,if native_pause_origin{pause_ps}else{prefs.effective_interface()==3},g,input_lock::installed(),&prefs,controller_hint,themes.theme(),s)
+                    draw::dashboard::render(&hub,&progress,&icons,if native_pause_origin{pause_ps}else{prefs.effective_interface()==3},g,input_lock::installed(),&prefs,controller_hint,themes.theme(),s,themes.name().is_some(),themes.position())
                 }else if settings_open {draw::preferences(&prefs,settings_page,settings_row,s,height,prefs_saved,capture.map(|(_,_,pending)|pending),pad_capture.map(|(_,c)|c.pending),capture_error,capture_settings,controller_hint,input_lock::installed(),themes.theme(),&rows)} else {draw::list_with_hint(&progress,&icons,list_page,s,height,controller_hint,&prefs,themes.theme())};
                 if let Some(c) = canvas {
                     log("menu render OK; presenting");
@@ -984,7 +1043,7 @@ fn ui(rx: Receiver<(u32, u32)>) {
         }
         if !list_open && was_open {
             hub_motion=None;last_panel=None;
-            hub_open=false;hub.leave();
+            hub_open=false;hub.leave();hub_remap=None;
             capture=None;pad_capture=None;capture_error=false;settings_open=false;theme_folder_error=false;
             // Keep the gate active until the closing buttons are released.
             log("live overlay: close; waiting for input release");

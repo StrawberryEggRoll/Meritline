@@ -13,191 +13,142 @@ A native, console-inspired achievement experience for compatible GTA VI PC runti
 
 **54 achievements · 1,000 Gamerscore · 14 languages**
 
-[What's new](#whats-new-in-v150) · [Installation](#installation) · [Features](#features) · [Build from source](#building-from-source) · [Community](#community)
+[What's new](#whats-new-in-v170) · [Installation](#installation) · [Features](#features) · [Build from source](#building-from-source) · [Community](#community)
 
 </div>
 
-Meritline brings real-time achievement tracking, console-inspired notifications, native playtime and dedicated achievement interfaces into a standalone plugin. Browse the original live overlay or open the new Achievement Hub directly from the game's pause menu on verified compatible builds.
+Meritline brings real-time achievement tracking, console-inspired notifications, native playtime and a dedicated Achievement Hub directly into your game.
 
 **One DLL. No external launcher. No ScriptHook VI dependency.**
 
-<img width="1795" height="977" alt="Meritline achievement overlay" src="https://github.com/user-attachments/assets/0ca5d315-21ca-4d1d-8d34-9c23209ff131" />
 <p align="center">
-  <a href="https://youtu.be/UnJ4ZSbAi5M">
+  <a href="https://youtu.be/sxliLSdaMH4">
     <img src=".github/showcase.png" width="1795" alt="Watch Meritline Showcase">
   </a>
 </p>
-<center>Tried the new Pause Menu Hub? Join us on Fluxer and tell us how it feels with your controller.</center>
+<p align="center">Built for players. Shaped by the community.</p>
 
-## Built with the community
+## What's New in v1.7.0
 
-Help shape the future of Meritline. Join our Fluxer community to follow development, discover upcoming features, share suggestions, report bugs and connect with players, testers and contributors.
+### Beyond Signatures
 
-[![Join Fluxer](https://img.shields.io/badge/Join_the_community-Fluxer-5865F2?style=for-the-badge)](https://fluxer.gg/rHJRWvaw)
+**Built to adapt. Designed to last.**
 
-## What's New in v1.5.0
+Version 1.7.0 introduces **MAR 2.0**, an evolution of the Meritline Adaptive Runtime designed to reduce reliance on rigid binary signatures while preserving native integration safeguards.
 
-### A new home for your achievements
+- Dynamic discovery of native graphics functions and their executable boundaries.
+- Structural validation of graphics function entry contracts and body evidence.
+- Automatic authorization of newly verified graphics function bodies.
+- Restored native trophy artwork on the latest tested Clancy build.
+- Existing compatibility guards and capability diagnostics preserved.
+- No new external dependencies or configuration files.
 
-- **Native Pause Hub:** a dedicated full-screen achievement interface accessible from the game's pause menu on verified compatible builds, with custom trophy artwork.
-- **Console-inspired presentation:** Xbox Gamerscore or PlayStation trophy counters, localized categories and platform-specific button prompts.
-- **Built-in updater:** GitHub stable-release checks, update notifications, integrity verification and installation designed to take place after the game closes.
-- **About:** community QR code, contributor credits and manual update checks.
-- **Refined navigation:** selection audio, improved focus recovery and persistent pause-menu entry across repeated openings.
-- **Existing experience preserved:** original sidebar, expanded Hub, search, filters, pins, keyboards, native playtime and all four notification styles.
+The final versioned build passed **113 automated tests**, including three new MAR 2.0 tests covering verified function bodies, single-bit mutations, truncation and extension.
 
-The updater's real-world download and installation flow still requires validation with published release assets. Extended native pause lifecycle and memory testing is also pending.
+## Meritline Adaptive Runtime — MAR 2.0
 
-[Release notes](docs/RELEASE-1.5.0.md) · [Available downloads](https://github.com/iamdopamine/Meritline/releases)
+MAR identifies supported runtime structures and validates native integration paths before using them. Rather than relying exclusively on executable names, image sizes or fixed host addresses, it recognizes verified graphics families and resolves supported paths at runtime.
+
+MAR 2.0 adds function-boundary discovery and structural analysis to the graphics validation pipeline. In normal operation, newly recognized function bodies must match verified evidence and pass the remaining compatibility guards before native graphics integration is authorized.
+
+| Capability | Purpose |
+|---|---|
+| Native trophy | Validate and create custom trophy textures. |
+| Native bank | Observe private texture-bank registration. |
+| Pause lifecycle | Observe installation of native pause-menu hooks. |
+| Text resolver | Observe verification of the native text resolution path. |
+| Menu insertion | Observe insertion of the Achievements entry. |
+| Hub activation | Observe successful Hub opening. |
+
+Capability reporting distinguishes initialization from successful availability. Unsupported paths remain subject to validation, and future runtime updates may still require compatibility changes.
+
+### Looking Ahead — MAR 3.0
+
+The next development goal is the **Universal Runtime Engine**, with deeper instruction decoding, semantic analysis and runtime capability discovery. The aim is to progressively reduce dependence on port-specific signatures and profiles without compromising stability.
+
+Universal compatibility is a development goal, not a feature guaranteed by v1.7.0.
 
 ## Features
 
-### Native Pause Hub
+### Native Achievement Hub
 
-Open the game's pause menu and select the dedicated Achievements entry on supported builds. Browse achievement progress in a full-screen interface and use the displayed Back prompt to return to the pause menu. The original live overlay and expanded Hub remain independently available.
+Open Achievements directly from the game's pause menu on compatible builds, or use your configured opening shortcut. The full-screen Hub brings progress, search, filters, pins, settings and community information into one dedicated interface.
 
+- All, Unlocked, Locked and Pinned achievement categories.
+- Achievement artwork, descriptions and progress indicators.
+- Xbox-style Gamerscore and PlayStation-style trophy presentation.
+- Native Xbox and PlayStation-inspired on-screen keyboards.
+- Customizable themes and integrated settings.
 
-### Native Achievement Tracking
+### Achievement Tracking
 
 - Real-time achievement detection and partial progress tracking.
-- Automatic recovery of previously unlocked achievements when the game resends their progress.
-- 54 original tracked achievements and 1,000 local Gamerscore.
-- An additional local Platinum trophy in the PlayStation-style presentation, awarded after completing all original achievements.
-- Persistent local achievement storage and offline functionality.
-
-### Achievement Hub
-
-Open the overlay and select the Hub tab in the top navigation, or press Enter / A / Cross from the achievement sidebar.
-
-| Feature | Description |
-|---|---|
-| Overview | Achievement completion and local Gamerscore or trophy progress. |
-| Playtime | Previously accumulated game time and ongoing updates, when verified. |
-| Filters | All, Unlocked, Locked and Pinned. |
-| Sorting | Game order, Name (A-Z), Gamerscore or trophy type. |
-| Search | Search achievements using a physical or on-screen keyboard. |
-| Pins | Keep selected achievements in a dedicated list. |
-| Presentation | Xbox-style achievements and PlayStation-style trophies. |
-
-The Hub is rendered natively. Its search keyboard does not require the Windows on-screen keyboard, an external browser or an additional plugin.
+- Recovery of previously unlocked achievements when the game resends progress.
+- 54 original achievements and 1,000 local Gamerscore.
+- An additional local Platinum trophy in PlayStation presentation after completing all original achievements.
+- Persistent local storage and offline functionality.
 
 ### Native Playtime
 
-Meritline reads the total playtime statistic directly from the verified game image. This is a read-only operation: it does not modify the statistic, game saves or achievement data.
-
-- Previously accumulated playtime can be displayed on the first successful read.
-- The statistic is sampled every five seconds and displayed in hours and minutes.
-- The total comes from the game's own counter, rather than a sum of character times or a local session timer.
-- If the statistic or game build cannot be verified, the entire playtime section is hidden. Achievement tracking remains available independently.
-
-Playtime has been validated on the development setup and a separate community tester's setup. Support for future or different game builds is not guaranteed.
-
-### Minimalist Interface
-
-- Clean, full-height sidebar with compact achievement entries.
-- Expanded Achievement Hub with artwork, descriptions and progress indicators.
-- Shared outline trophy artwork and subtle transitions.
-- Three-tab navigation: Achievements, Achievement Hub and Settings.
-- Button prompts reflecting the active input device and configured shortcuts.
-- Themes as plain-text files that you can edit and share.
+Meritline reads the game's own playtime statistic on verified builds, without modifying it or reconstructing it from local session timers. The playtime section is hidden when the statistic cannot be verified.
 
 ### Unlock Notifications
 
-Four selectable notification styles are available: **Meritline, Xbox Series X|S, PlayStation 5 and PlayStation 4**.
+Choose between Meritline, Xbox Series X|S, PlayStation 5 and PlayStation 4 notification styles, with dedicated sounds, rarity animations and configurable position, duration and volume.
 
-Console styles include dedicated unlock and rarity animations, Xbox rare and mythic achievements, PlayStation platinum trophies and adjustable notification audio. A preloaded, isolated WebView2 helper renders console notifications outside the game process.
+<p align="center">
+  <img src=".github/meritline-notifications-animated.svg" alt="Meritline notification styles" width="1795">
+</p>
 
-Automatic positioning uses the following style-specific defaults:
+Console notification styles use an isolated WebView2 helper embedded in the DLL. The Hub itself is rendered natively.
 
-| Style | Automatic position |
-|---|---|
-| Meritline | Top right |
-| Xbox Series X\|S | Bottom center |
-| PlayStation 5 | Top right |
-| PlayStation 4 | Top left |
+### Integrated Settings
 
-Manual placement offers top left, top center, top right, bottom left, bottom center and bottom right. Notifications are positioned relative to the game client area; the v1.4.0 improvements have also been tested at 3840 × 2160.
+Customize controller and keyboard shortcuts, button prompts, notification behavior, sound and interface themes directly inside the Hub. Preferences are saved automatically without a required external configuration file.
 
-### Native Settings
+### Built-in Updater
 
-All preferences can be changed directly inside Meritline using a controller, keyboard or mouse.
+Check stable GitHub releases directly from Meritline. The updater is designed to verify release integrity and install updates after the game closes. End-to-end validation with published release assets remains pending.
 
-| Category | Options |
-|---|---|
-| Controls | Open/close shortcuts, navigation shortcuts, Xbox/PlayStation prompt style, optional controller opening shortcut. |
-| Notifications | Unlock alerts, notification style, sound, volume, automatic or manual position, duration and test notification. |
-| Interface | Overlay scale and opacity, panel side, theme and a shortcut to the themes folder. |
+## Compatibility
 
-Select a shortcut, press the desired supported key or controller button combination, and release it to save. Conflicting or reserved shortcuts are rejected. Preferences can be restored independently in each category without resetting achievements.
+| Runtime | R49F regression tests | R50 native trophy validation |
+|---|---|---|
+| LARP | Passed | Passed |
+| VODKA | Passed | Passed |
+| Clancy | Passed | Passed |
+| Goldkuste | Passed | Passed |
 
-Settings are stored automatically in the current user's Windows Registry (`HKEY_CURRENT_USER\Software\Meritline`). No external configuration application or manual configuration file is required. Optional theme files can be edited or shared separately.
+Adaptive runtime development completed **35/35 regression checks** across five tested runtime builds, including two Clancy versions. Native trophy artwork was subsequently confirmed across all four runtime families using R50.
 
-**Panel side** docks the achievement sidebar to the left or right edge of the game window. The expanded Hub is centered.
+The final v1.7.0 build passed **113/113 automated tests**. The runtime checks above refer to the development builds, rather than a separate full regression run of the final release binary.
 
-### Controller Integration
-
-The Xbox Guide or PlayStation PS button opens the overlay by default when detected. This shortcut can be changed or disabled while keyboard access remains available.
-
-Meritline automatically switches between keyboard and controller button prompts according to the most recent UI input. Xbox and PlayStation button artwork can be selected under **Settings → Controls**. Native PlayStation digital input is read directly through Windows HID.
-
-### Live Overlay and Input Isolation
-
-Opening the original live overlay does not trigger the game's pause menu. On supported runtimes, the overlay isolates game input while the panel is open, so you can browse achievements and settings without moving your character or navigating the game's own menus. The game continues running in real time, and controls are released when the panel closes.
-
-Input isolation is adaptive and only activates on verified runtime input paths. Some runtime builds or controller configurations may still allow input to reach the game. The original live overlay does not pause or resume the game on your behalf. If input isolation is incomplete on your setup, please report your runtime version and `achievements.log`.
+Meritline targets compatible Windows x64 runtimes with native plugin loading. These results apply to the tested builds, not every historical or future version. Controller support and native playtime availability may vary with runtime and device configuration.
 
 ## Localization
 
-Meritline follows the language saved by the game, not the Windows language or the runtime's F10 menu language.
+Meritline follows the game's saved language preference and includes achievement and interface catalogs for 14 languages:
 
-| Language | Achievement catalog | Interface catalog |
-|---|---|---|
-| English | Included | Included |
-| Portuguese (Brazil) | Included | Included |
-| Portuguese (Portugal) | Included | Included |
-| Spanish | Included | Included |
-| French | Included | Included |
-| German | Included | Included |
-| Italian | Included | Included |
-| Russian | Included | Included |
-| Polish | Included | Included |
-| Korean | Included | Included |
-| Simplified Chinese | Included | Included |
-| Traditional Chinese | Included | Included |
-| Japanese | Included | Included |
-| Turkish | Included | Included |
+English · Portuguese (Brazil) · Portuguese (Portugal) · Spanish · French · German · Italian · Russian · Polish · Korean · Simplified Chinese · Traditional Chinese · Japanese · Turkish.
 
-The existing achievement and interface catalogs are retained in v1.5.0. Some newly introduced Hub and keyboard labels may use an English fallback where translations are unavailable.
-
-To change the overlay language, select your preferred language in the game's settings and apply the changes. Meritline periodically checks the saved game profile. If the game has not saved the preference, restart the game. English is used until a supported language is detected.
-
-Unlocked achievements, Gamerscore and progress remain unchanged when switching languages.
-
-Automatic game-language detection has been validated for English and Brazilian Portuguese. Other language mappings and translations require further in-game validation.
+Changing language does not reset achievement progress. English is used until a supported language is detected. Full in-game validation of every language remains ongoing.
 
 ## Installation
 
-### Precompiled Release
-
 [![Download Achievements.dll](https://img.shields.io/badge/Download-Achievements.dll-107C10?style=for-the-badge&logo=github)](https://github.com/iamdopamine/Meritline/releases)
 
-1. Download `Achievements.dll` from the desired [release](https://github.com/iamdopamine/Meritline/releases). Keep any notices supplied with the release.
-2. Make sure your compatible runtime is installed and configured.
-3. Close the game and place the DLL inside the runtime's `mods` directory, replacing any previous Meritline DLL.
+1. Download `Achievements.dll` from the [Releases](https://github.com/iamdopamine/Meritline/releases) page.
+2. Close the game.
+3. Place the DLL in your compatible runtime's `mods` folder, replacing the previous Meritline DLL if present.
 4. Launch the game normally.
 
 ```text
 Runtime/
-├── bin/
-├── cache/
-├── data/
 └── mods/
     └── Achievements.dll
 ```
 
-No additional overlay installer or compilation is required when using a precompiled release. The plugin is loaded automatically by the runtime. Console notification sounds and the notification helper are embedded in the DLL. Console notification styles require the Microsoft Edge WebView2 Runtime on Windows.
-
-When upgrading from an older version, keep your existing saves and local achievement data. There is no need to start a new game.
+Keep the notices supplied with the release. Console notification styles require Microsoft Edge WebView2 Runtime on Windows. No separate Meritline installer is required.
 
 ### Linux (PengVIn `pengvin_mod_v2` ABI 2.5)
 
@@ -214,338 +165,85 @@ Meritline also builds as a native Linux `x86_64` `.so` plugin (`pengvin_mod_v2` 
    - Progress (`progress.txt`), pinned achievements, custom themes (`themes/`), custom icons (`icons/`), and logs (`achievements.log`) are stored in PengVIn's `data_dir` for the plugin.
    - The default Linux controller toggle is **LS + Y** (or **L3 + △** on PlayStation controllers, avoiding `LB` items wheel, `View + Menu` pause, and `BTN_MODE` which is not exposed in PengVIn's `Pad::buttons` ABI), and the default keyboard toggle is **Ctrl + Shift + F8**.
 
-## Building from Source
-
-The source code is publicly available for transparency, community contributions, security review and independent compilation with compatible renderer inputs.
-
-### Requirements
-
-- Windows 10 or Windows 11 (64-bit).
-- [Git](https://git-scm.com/downloads).
-- [Rust](https://rustup.rs/) stable toolchain.
-- [Visual Studio C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the **Desktop development with C++** workload and Windows SDK.
-- [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
-- Internet access for build downloads unless already available locally.
-
-### Clone the Repository
-
-Open PowerShell and run:
-
-```powershell
-git clone https://github.com/iamdopamine/Meritline.git
-cd Meritline
-```
-
-### Configure the Rust Toolchain
-
-```powershell
-rustup update stable
-rustup default stable
-rustup target add x86_64-pc-windows-msvc
-```
-
-### Prepare the Notification Resources
-
-All six notification WAV files are included in `assets/audio/`. The build validates and embeds them automatically. No separate audio setup is required.
-
-The compatible notification renderer HTML inputs are included in `private-assets/web/`. No separate renderer setup is required for the included inputs.
-
-```text
-Meritline/
-  Build.ps1
-  Cargo.toml
-  Cargo.lock
-  src/
-  renderer/
-  assets/audio/
-    xbox-normal.wav
-    xbox-rare.wav
-    xbox-mythic.wav
-    ps4.wav
-    ps5.wav
-    ps5-platinum.wav
-  private-assets/web/
-    playstation-renderer.html
-    xbox-renderer.html
-```
-
-The native Hub and keyboard resources are included in the source tree. The two console renderer HTML inputs are included in the repository. Users of a precompiled DLL do not need these files.
-
-### Compile
-
-From the repository root, run:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\Build.ps1
-```
-
-The build script automatically downloads the pinned WebView2 SDK (1.0.2849.39) if needed, compiles the separate C++ notification host and bundled MinHook source, embeds the host and all six notification sounds into the Rust library, runs the automated tests and builds the release DLL.
-
-Once compilation completes successfully, the DLL will be available at:
-
-```text
-dist\Achievements.dll
-```
-
-The script prints `Build OK` and the SHA-256 hash of the resulting DLL. Copy the DLL into your runtime's `mods` directory with the game closed.
-
-If you keep the inputs in a different directory, specify their paths:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\Build.ps1 -RendererDir "D:\MeritlineAssets\web" -AudioDir "D:\MeritlineAssets\audio"
-```
-
-Use `-WebViewSdk` with the extracted local SDK directory to build without downloading the SDK again. See [the detailed build guide](docs/BUILD.md) for additional information.
-
-Verify redistribution rights for all embedded resources before distributing your own compiled DLL.
-
-### Running Tests
-
-The build script runs the tests automatically. After running it to generate the embedded assets, you can run the Rust tests independently:
-
-```powershell
-cargo test --locked --target x86_64-pc-windows-msvc --lib
-```
-
-The integrated v1.5.0 build passed **106 automated tests** before the final persistent pause-entry fix, which was subsequently tested in game. Coverage includes achievement storage, localization, interface layout, Hub filters and search, console keyboards, native playtime validation, responsive notification geometry, audio processing and simulated PlayStation USB/Bluetooth reports. Automated tests do not replace in-game or physical-controller compatibility testing.
-
-### Source Code Transparency
-
-Users are encouraged to inspect the implementation, report issues and compile their own binaries. Independent builds may differ from the published DLL due to compiler versions, source revisions, build inputs and build environments.
-
 ## Controls
 
-Opening and top navigation shortcuts can be customized in Settings. Follow the active on-screen button prompts when navigating the Hub.
-
-| Action | Xbox / XInput | PlayStation | Keyboard |
+| Action | Xbox | PlayStation | Keyboard |
 |---|---|---|---|
-| Open / close overlay | Xbox Guide | PS button | Ctrl + Shift + F8 |
-| Previous navigation tab | LB | L1 | Q |
-| Next navigation tab | RB | R1 | E |
-| Open Hub from sidebar | A | Cross | Enter |
+| Open / close Hub | Guide | PS | Ctrl + Shift + F8 |
+| Previous tab | LB | L1 | Q |
+| Next tab | RB | R1 | E |
 | Navigate | D-Pad | D-Pad | Arrow keys |
-| Previous / next achievement page | D-Pad in sidebar | D-Pad in sidebar | Page Up / Page Down |
 | Select | A | Cross | Enter |
-| Back | B | Circle | Backspace in Settings; Escape in Hub when available |
+| Back | B | Circle | Follow on-screen prompt |
 
-Mouse users can click the three navigation tabs and interact with settings, Hub filters, search and pin controls directly.
-
-### Achievement Hub Controls
-
-| Action | Xbox / XInput | PlayStation |
-|---|---|---|
-| Navigate Hub / keyboard | D-Pad | D-Pad |
-| Select / pin achievement | A | Cross |
-| Change filter | X | Square |
-| Change sorting | Y | Triangle |
-| Back / cancel | B | Circle |
-| Move text cursor (while editing) | LB / RB | L1 / R1 |
-
-Press **F3** to open search with a physical keyboard. The on-screen keyboard also provides controls for uppercase letters, symbols and accents. Trigger shortcuts are available when supported by the active controller input path.
-
-### Native PlayStation Controller Support
-
-DualSense and DualSense Edge controllers can provide digital overlay input directly through Windows HID, including PS, D-Pad, face and shoulder buttons. Experimental support for DualShock 4 report formats and DS4Windows configurations is retained.
-
-Connect your controller and press the PS button to open Meritline using the default shortcut when the button is detected. Select the PlayStation icon style under **Settings → Controls** for the corresponding button artwork.
-
-USB is recommended for troubleshooting. Basic and extended Bluetooth report handling is supported, but additional physical-controller testing is needed. DS4Windows profiles and HidHide may affect PS/Guide button detection; use the keyboard shortcut if the opening button is unavailable. Input isolation also depends on the runtime and controller input path.
-
-This feature provides overlay navigation; it does not add game-wide controller support, adaptive triggers or haptics.
-
-### Notification Preview and Recovery
-
-| Shortcut | Action |
-|---|---|
-| Ctrl + Shift + Alt + T | Preview unlock notification |
-| Ctrl + Shift + Alt + F8 | Open Settings using the reserved recovery shortcut |
-
-A notification can also be previewed under **Settings → Notifications → Test notification**. Preview notifications do not modify achievement progress or Gamerscore.
-
-## Xbox Game Bar
-
-Windows may open Xbox Game Bar when the Xbox Guide button is pressed. To avoid this conflict, disable the controller shortcut under **Windows Settings → Gaming → Game Bar**, or change/disable the controller opening shortcut in Meritline.
-
-Meritline does not require Xbox Game Bar to be uninstalled.
+Opening and tab navigation shortcuts can be customized. Guide and PS button availability depends on the detected input path. If Windows Xbox Game Bar intercepts Guide, disable its controller shortcut or choose another opening shortcut in Meritline.
 
 ## Save Data and Runtime Updates
 
-Meritline captures achievement events directly from the game. Previously unlocked achievements can be recovered when loading an existing save if the game resends their progress.
-
-Achievement progress is stored locally, outside the runtime installation directory:
+Achievement progress is stored locally outside the runtime installation:
 
 ```text
 %LOCALAPPDATA%\victory\Achievements
 ```
 
-Pinned achievements are also stored in this directory (`pinned-achievements.txt`). Playtime is read directly from the game and is not reconstructed from this directory or from installation dates.
+Keep your game saves and local achievement data when switching compatible runtimes. There is no need to start a new game. Preferences are stored in the current user's Windows Registry under `HKEY_CURRENT_USER\Software\Meritline`.
 
-When switching between compatible runtime builds, preserve your existing saves and local achievement data and place the DLL inside the new runtime's `mods` folder. There is no need to start a new game. Native playtime availability may vary with the game build.
+## Building from Source
 
-## Themes
+### Requirements
 
-A theme sets the colors, gradients, fonts and corner radii of the native interface and the original Meritline unlock notification. The original expanded Achievement Hub follows the native theme palette; the native Pause Hub uses its own game-inspired appearance. The console notification styles use their own visual layouts.
+- Windows 10 or 11 (64-bit).
+- [Git](https://git-scm.com/downloads) and [Rust](https://rustup.rs/) stable.
+- [Visual Studio C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with Desktop development with C++ and Windows SDK.
+- [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
 
-Each theme is a plain-text `.ini` file, so you can share a theme as one file.
-
-Meritline includes three themes:
-
-| Theme | File | Description |
-|---|---|---|
-| **Classic (Default)** | [`themes/classic.ini`](themes/classic.ini) | Built into the DLL. The original dark gray and green Meritline visual identity. |
-| Dusk | [`themes/dusk.ini`](themes/dusk.ini) | Purple-to-magenta gradient, pink accents, condensed uppercase headings and light selected rows. |
-| Midnight | [`themes/midnight.ini`](themes/midnight.ini) | A console-style look: charcoal surfaces, white text and progress, rounded white selection and a rounded notification. |
-
-Dusk uses the Bahnschrift Condensed font for headings. If that font is not installed, Meritline uses Roboto Condensed or Liberation Sans Narrow, then Segoe UI.
-
-### Opening the Themes Folder
-
-Select **Settings → Interface → Open themes folder**. Meritline opens `%LOCALAPPDATA%\victory\Achievements\themes` in File Explorer, creating it if necessary.
-
-Meritline prepares the themes folder at startup and when it is opened, adding missing `dusk.ini` and `midnight.ini` presets. Existing theme files are never overwritten. Classic is embedded in the DLL and does not need a separate file.
-
-If the folder does not open, the row shows **Could not open the themes folder**, and `achievements.log` records the cause. Under Wine or Proton, the folder opens in the Wine file browser.
-
-### Importing a Theme
-
-1. Copy the theme file into the themes folder.
-2. In game, open **Settings → Interface → Theme**.
-3. Press Left or Right until the theme shows.
-
-**Theme** steps through the built-in Classic theme, then each file in the `themes` folder in name order. Meritline saves the selection with the other preferences. **Restore defaults** on the Interface page selects the built-in theme again.
-
-### Editing a Theme
-
-To start a new theme, copy `dusk.ini` or `midnight.ini` in the themes folder to a new file name, then select the new file. Edit the active theme file and save it. Meritline reloads the file about 1 second later, while the game runs.
-
-A theme file does not need to contain all keys. Each key that is not in the file keeps its value from the built-in theme:
-
-```ini
-[theme]
-name = Blue Dusk
-
-[panel]
-accent = #3a7bd5
-```
-
-Meritline ignores unknown keys and values that are not valid. For each one, it writes a warning with the line number to `%LOCALAPPDATA%\victory\Achievements\achievements.log`.
-
-All keys, each with a comment, are in [`themes/dusk.ini`](themes/dusk.ini). The `dusk.ini` and `midnight.ini` files that Meritline adds to the themes folder also contain all keys and comments.
-
-| Value | Format |
-|---|---|
-| Color | `#RRGGBB`, or `#RRGGBBAA` where `AA` is the opacity (`ff` is solid). `#RGB` and `#RGBA` also work. `none` hides the element. |
-| `background`, `selection` | One color, or two colors separated by a comma for a gradient. |
-| `gradient_angle`, `selection_angle` | Degrees, as in CSS: `0` is bottom to top, `90` is left to right, `180` is top to bottom. |
-| Font `face` | Up to 4 font names, separated by commas. Meritline uses the first installed font. If none is installed, it tries Segoe UI, Noto Sans, Selawik, Open Sans, Arial, Liberation Sans and DejaVu Sans. Wine and Proton do not include Segoe UI, and Proton replaces it with Times New Roman. Meritline reads the name in the font file, so it skips that replacement. |
-| Font `weight`, `scale`, `uppercase` | `100` to `900` (`400` is regular, `700` is bold), a size multiplier from `0.5` to `2`, and `yes` or `no`. |
-| Radius | Pixels at 1080p, from `0` to `64`. A `selection_radius` of half the row height or more gives a pill shape. |
-
-A comment starts with `#` or `;` at the start of a line, or with `;` after a value. Meritline does not read theme files that are larger than 64 KiB.
-
-### Previewing a Theme Outside the Game
-
-If you build from source, the `render` example draws the panel pages, the settings pages and the notification as BMP files:
+### Build
 
 ```powershell
-cargo run --locked --target x86_64-pc-windows-msvc --example render -- "$env:TEMP\meritline-preview" themes\classic.ini
+git clone https://github.com/iamdopamine/Meritline.git
+cd Meritline
+rustup target add x86_64-pc-windows-msvc
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Build.ps1
 ```
 
-Without a theme file, the example uses the built-in theme. This previews the native interface, not the separate console notification renderer. Run the build script first to prepare embedded assets.
+The build script prepares native dependencies, validates embedded notification resources, runs automated tests and builds the release DLL. It may download the pinned WebView2 SDK if needed.
 
-## Compatibility
+```text
+dist\Achievements.dll
+```
 
-Meritline is designed for compatible Windows x64 runtimes with native plugin-loading support.
+The script reports the SHA-256 hash of the compiled DLL. See [the build guide](docs/BUILD.md) for additional details. Independent builds may differ due to compiler versions, inputs and build environments.
 
-- Xbox Series S profile and AMD hardware tested with LARP AMD 4.6.1 during development.
-- Xbox Series X profile and additional runtime versions require further testing.
-- Native playtime on verified game builds; unsupported or unverified reads are hidden rather than estimated.
-- No ScriptHook VI dependency for achievement tracking or playtime.
-- Xbox/XInput controllers and keyboard/mouse navigation.
-- Native Windows HID input for DualSense and DualSense Edge digital overlay navigation, with experimental DualShock 4 and DS4Windows support. USB is recommended; Bluetooth and virtual controller configurations need further testing.
-- Wine/Proton font fallback improvements; native PlayStation HID support and input isolation under Wine/Proton require further validation.
-- Adaptive input isolation checks the host and supported input paths before installing hooks. Game input may still reach the game on unsupported or partially supported configurations.
-- The original live overlay does not send automatic pause or resume commands.
+## Performance and Privacy
 
-The plugin includes compatibility checks intended to prevent unsupported hooks and playtime reads. Future runtime and game updates may require additional compatibility changes.
+Meritline uses native Rust rendering for the Hub, event-driven achievement tracking, cached interface resources and read-only native playtime sampling. Detailed performance benchmarks remain pending.
 
-## Performance
-
-Meritline is designed to minimize its impact on gameplay.
-
-- Native Rust implementation for achievement tracking, the sidebar, Hub, keyboards, settings and the original Meritline notification style.
-- Console notifications use an isolated, preloaded WebView2 helper bundled in the DLL, rather than loading WebView2 into the game process.
-- Embedded controller and keyboard prompt resources.
-- Cached prompt rendering and event-driven achievement tracking.
-- Periodic, read-only native playtime sampling.
-
-Detailed performance benchmarks are pending. Meritline does not change graphics presets, shader caches, FSR settings or game save files.
-
-## Privacy
-
-Achievement progress, pins and preferences are stored locally. Meritline does not require an external account or cloud service and does not synchronize achievements with Xbox Live or PlayStation Network. Update checks contact GitHub for release information. The source code is available for independent security review.
-
-## Roadmap
-
-- [x] Native pause-menu integration on verified builds
-- [x] Integrated GitHub update checks and About page
-- [x] Community QR code and contributor credits
-- [ ] End-to-end published-release update validation
-- [ ] Extended native pause lifecycle and memory testing
-
-- [x] Native achievement tracking and persistent offline progress
-- [x] Previous achievement recovery
-- [x] Minimalist sidebar and unlock notifications
-- [x] Public source code and standalone DLL distribution
-- [x] Xbox Guide integration and customizable shortcuts
-- [x] Integrated settings menu and three-tab navigation
-- [x] Xbox, PlayStation-style and keyboard button prompts
-- [x] Notification preview and interface customization
-- [x] Theme files
-- [x] Unified game-language interface and achievement localization
-- [x] Native DualSense and DualSense Edge digital input
-- [x] Adaptive input isolation and live overlay without automatic pause
-- [x] Custom panel position, notification position and duration
-- [x] Four selectable notification styles and embedded console audio
-- [x] Experimental DualShock 4 report handling and DS4Windows input improvements
-- [x] Native Achievement Hub with search, filters, sorting and pins
-- [x] Xbox and PlayStation-style on-screen keyboards
-- [x] Local PlayStation-style trophy presentation and Platinum trophy
-- [x] Historical and live native playtime on verified game builds
-- [x] Responsive notification placement and 4K validation
-- [ ] Wider input isolation compatibility across runtime builds
-- [x] Physical DualShock 4 and DS4Windows compatibility validation
-- [ ] Extended Bluetooth and Wine/Proton controller validation
-- [x] Full language mapping and new Hub translation validation
-- [ ] Additional runtime and native playtime compatibility testing
-- [ ] Detailed performance benchmarks
-
-## Disclaimer
-
-Meritline is an unofficial community project. It is not affiliated with, endorsed by, or sponsored by Microsoft, Xbox, Sony, PlayStation, Rockstar Games or Take-Two Interactive.
-
-Achievements and trophies are tracked locally and do not grant official Xbox Gamerscore or PlayStation trophies.
+Achievement progress, pins and preferences are stored locally. No external account or cloud synchronization is required. Update checks contact GitHub for release information. Achievements and trophies are local and are not synchronized with Xbox Live or PlayStation Network.
 
 ## Community
 
 **Built for players. Shaped by the community.**
 
-Our Fluxer server is the place to discuss Meritline and future projects, share feedback, follow development previews and help test new features. You can also join from the About tab in the native Pause Hub.
+Join our Fluxer community to follow development, share feedback, suggest features and help test upcoming updates.
 
 [![Join our community](https://img.shields.io/badge/Join_our_community-Fluxer-5865F2?style=for-the-badge)](https://fluxer.gg/rHJRWvaw)
 
-### Credits
-
-Thank you to SardineCat, Stebulous, anth_iv, Zote1181, jiggs and Kuro, and everyone who contributes feedback, testing and development.
-
-Special thanks to SardineCat for testing v1.4.0 and reporting notification positioning and native playtime compatibility issues.
+Thank you to SardineCat, Stebulous, anth_iv, Zote1181, jiggs, Kuro and everyone contributing feedback, testing and development.
 
 ## Support the Project
 
-If you enjoy Meritline, consider leaving a star on GitHub. Bug reports, feedback and contributions are welcome through [Issues](https://github.com/iamdopamine/Meritline/issues) and [Pull Requests](https://github.com/iamdopamine/Meritline/pulls).
+If you enjoy Meritline, consider leaving a star on GitHub. Feedback and contributions are welcome through [Issues](https://github.com/iamdopamine/Meritline/issues) and [Pull Requests](https://github.com/iamdopamine/Meritline/pulls). You can also support ongoing development through the repository's Sponsor options, where available.
 
 [![Star Meritline](https://img.shields.io/github/stars/iamdopamine/Meritline?style=for-the-badge&logo=github&label=Star%20Meritline)](https://github.com/iamdopamine/Meritline)
 
+## Disclaimer
+
+Meritline is an unofficial community project. It is not affiliated with or endorsed by Rockstar Games, Take-Two Interactive, Microsoft, Xbox, Sony or PlayStation. Local achievements do not grant official Xbox Gamerscore or PlayStation trophies. Third-party resources remain subject to their respective terms and notices.
+
 ---
 
+<div align="center">
+
 **Meritline. Every achievement matters.**
+
+</div>

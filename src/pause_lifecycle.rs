@@ -154,11 +154,28 @@ unsafe extern "system" fn action(p:*mut c_void,a:usize,b:usize,c:usize)->usize{
 }
 unsafe fn matches_layout(m:&Image)->bool {
     if m.size!=SIZE || m.base.checked_add(m.size).is_none(){return false;}
-    if read::<12>(m.base+0x0375D280)!=Some(TEXT) || !executable(m.base+0x0375D280) || !helpers_ok(m.base) || !mutation_helpers_ok(m.base){return false;}
+    if !helpers_ok(m.base) || !mutation_helpers_ok(m.base){return false;}
     if !executable(m.base+STATE_LEAF) || read::<4>(m.base+STATE_LEAF)!=Some(STATE_LEAF_SIGNATURE){return false;}
     if !executable(m.base+ACTION_BODY) || !executable(m.base+ACTION_REQUEST)
         || read::<33>(m.base+ACTION_BODY)!=Some(ACTION_BODY_SIGNATURE){return false;}
     (0..SLOTS.len()).all(|i|read_slot(m.base+SLOTS[i])==Some(m.base+TARGETS[i]) && executable(m.base+TARGETS[i]) && read::<16>(m.base+TARGETS[i])==Some(SIGNATURES[i]))
+}
+// R47: report the exact failed gate without calling or patching unverified code.
+unsafe fn report_layout_failure(m:&Image){
+    if m.size!=SIZE || m.base.checked_add(m.size).is_none(){return;}
+    log(&format!("PAUSE06 R47 AUDIT image={} size={:#x} text={} helpers={} mutation={} state={} action={}",m.name,m.size,
+        read::<12>(m.base+0x0375D280)==Some(TEXT)&&executable(m.base+0x0375D280),helpers_ok(m.base),mutation_helpers_ok(m.base),
+        executable(m.base+STATE_LEAF)&&read::<4>(m.base+STATE_LEAF)==Some(STATE_LEAF_SIGNATURE),
+        executable(m.base+ACTION_BODY)&&executable(m.base+ACTION_REQUEST)&&read::<33>(m.base+ACTION_BODY)==Some(ACTION_BODY_SIGNATURE)));
+    for i in 0..SLOTS.len(){
+        let target=m.base+TARGETS[i];
+        let live=read_slot(m.base+SLOTS[i]);
+        log(&format!("PAUSE06 R47 SLOT index={} slot_rva={:#x} expected_rva={:#x} live_rva={:?} executable={} signature={} bytes={:02x?}",i,SLOTS[i],TARGETS[i],live.and_then(|v|v.checked_sub(m.base)),executable(target),read::<16>(target)==Some(SIGNATURES[i]),read::<16>(target)));
+    }
+    for (rva,expected) in LOOKUPS.iter().chain(MUTATION.iter()){
+        let actual=read::<16>(m.base+*rva);
+        if actual!=Some(*expected)||!executable(m.base+*rva){log(&format!("PAUSE06 R47 HELPER rva={:#x} actual={:02x?} expected={:02x?}",rva,actual,expected));}
+    }
 }
 fn sample()->[usize;8]{[ENTER.load(O),SETUP.load(O),EXIT.load(O),LAUNCH.load(O),SETTINGS_LAUNCH.load(O),usize::from(ACTIVE.load(O)!=0),usize::from(READY.load(O)!=0),READ_FAIL.load(O)]}
 pub(super) unsafe fn run(){
@@ -171,7 +188,7 @@ pub(super) unsafe fn run(){
             if hits.next().is_some(){log("PAUSE06 SKIP ambiguous layout");return;}
             break m;
         }
-        if t.elapsed()>Duration::from_secs(120){log("PAUSE06 SKIP exact layout not found (possibly unsupported or already hooked)");return;}
+        if t.elapsed()>Duration::from_secs(120){for m in images(){report_layout_failure(&m);}log("PAUSE06 SKIP exact layout not found (possibly unsupported or already hooked)");return;}
         std::thread::sleep(Duration::from_millis(500));
     };
     if !matches_layout(&image){log("PAUSE06 SKIP layout changed");return;}
@@ -182,18 +199,18 @@ pub(super) unsafe fn run(){
     // The callbacks must never outlive this DLL. PIN | FROM_ADDRESS.
     let mut module=std::ptr::null_mut();
     if GetModuleHandleExW(5,hooks[0] as *const u16,&mut module)==0{log("PAUSE06 SKIP DLL pin failed");return;}
-    if !install_text_hook(image.base){log("PAUSE06 SKIP text hook unavailable; no widget changes");return;}
+    log("PAUSE06 R47F deferred cooperative resolver; guest entry untouched");
     for i in 0..SLOTS.len() {ORIGINAL[i].store(image.base+TARGETS[i],O);}
     for i in 0..SLOTS.len() {
         if !patch_if(image.base+SLOTS[i],image.base+TARGETS[i],hooks[i]){
             let mut restored=true;
             for j in (0..i).rev(){restored &= patch_if(image.base+SLOTS[j],hooks[j],image.base+TARGETS[j]);}
-            remove_text_hook(image.base);
+            // R47D: no text hook installed
             log(&format!("PAUSE06 FAIL slot={i} rollback={restored}; restart game"));return;
         }
     }
     ENABLED.store(true,O);
-    log(&format!("PAUSE06 PASS installed=4/4 text_hook=true image={} base={:#x}; native entry enabled",image.name,image.base));
+    log(&format!("PAUSE06 R47F PASS installed=4/4 text_hook=deferred image={} base={:#x}; native entry enabled",image.name,image.base));
     let mut last=[0usize;8];
     let mut last_focus=String::new();
     let mut diagnostic_at=Instant::now();
@@ -673,12 +690,56 @@ unsafe extern "system" fn text_lookup(ctx:*mut c_void,hash:u32,flag:u32)->*const
         }
         return achievement_title(locale).as_ptr().cast();
     }
+    let result=f(ctx,hash,flag);
+    // Observe the port-owned PC settings key without substituting its result.
+    if hash==0x53860577 && R47B_PC_LOOKUPS.fetch_add(1,O)<12 {
+        event(format!("PAUSE06 R47B PC TEXT flag={flag} null={} bytes={:02x?}",result.is_null(),read::<32>(result as usize)));
+    }
+    result
+}
+static R47B_PC_LOOKUPS:AtomicUsize=AtomicUsize::new(0);
+// R47F: hook the existing relay, not the guest resolver or host function.
+static R47F_RELAY:AtomicUsize=AtomicUsize::new(0);
+static R47F_LOCK:Mutex<()>=Mutex::new(());
+unsafe extern "system" fn r47f_lookup(ctx:*mut c_void,hash:u32,flag:u32)->*const c_char{
+    if hash==ACH_LABEL{return achievement_title(crate::locale::active()).as_ptr().cast();}
+    let f:unsafe extern "system" fn(*mut c_void,u32,u32)->*const c_char=std::mem::transmute(ORIGINAL_TEXT.load(O));
     f(ctx,hash,flag)
 }
+unsafe fn r47f_install(base:usize)->bool{
+    let Ok(_guard)=R47F_LOCK.lock() else{return false;};
+    let site=base+0x375D280;
+    let Some(b)=read::<5>(site) else{return false;};
+    if b[0]!=0xE9{return false;}
+    let relay=(site+5).wrapping_add(i32::from_le_bytes([b[1],b[2],b[3],b[4]]) as isize as usize);
+    let installed=R47F_RELAY.load(O);
+    if installed!=0{return installed==relay && executable(relay) && read::<1>(relay)==Some([0xE9]);}
+    let Some(bytes)=read::<35>(relay) else{return false;};
+    if !executable(relay)||bytes[..6]!=[0xff,0x25,0,0,0,0]||bytes[14..21]!=TEXT[..7]||bytes[21..27]!=[0xff,0x25,0,0,0,0]{return false;}
+    let host=u64::from_le_bytes(bytes[6..14].try_into().unwrap()) as usize;
+    let resume=u64::from_le_bytes(bytes[27..35].try_into().unwrap()) as usize;
+    if resume!=site+7||!executable(host)||!images().iter().any(|m|m.name.eq_ignore_ascii_case("larp.exe")&&host>=m.base&&host-m.base<m.size){return false;}
+    let status=MH_Initialize();
+    if status!=0&&status!=1{return false;}
+    let target=relay as *mut c_void;
+    let mut original=std::ptr::null_mut();
+    let status=MH_CreateHook(target,r47f_lookup as *const () as *mut c_void,&mut original);
+    if status!=0||original.is_null(){event(format!("PAUSE06 R47F CREATE FAIL status={status}"));return false;}
+    ORIGINAL_TEXT.store(original as usize,O);
+    if read::<35>(relay)!=Some(bytes)||read::<5>(site)!=Some(b){let _=MH_RemoveHook(target);return false;}
+    let status=MH_EnableHook(target);
+    if status!=0{let _=MH_RemoveHook(target);event(format!("PAUSE06 R47F ENABLE FAIL status={status}"));return false;}
+    R47F_RELAY.store(relay,O);
+    event(format!("PAUSE06 R47F COOPERATIVE PASS relay={relay:#x} host={host:#x} resume={resume:#x}"));
+    read::<5>(site)==Some(b)&&read::<1>(relay)==Some([0xE9])
+}
+
+include!("mar/resolver.rs");
+
 unsafe fn install_text_hook(base:usize)->bool{
     if read::<12>(base+0x375D280)!=Some(TEXT){return false;}
     let target=(base+0x375D280) as *mut c_void;
-    if MH_Initialize()!=0{return false;}
+    let status=MH_Initialize(); if status!=0 && status!=1{return false;}
     let mut original=std::ptr::null_mut();
     if MH_CreateHook(target,text_lookup as *const () as *mut c_void,&mut original)!=0 || original.is_null(){return false;}
     ORIGINAL_TEXT.store(original as usize,O);
@@ -892,8 +953,8 @@ fn icon_from_tree(nodes:&[(usize,usize)])->Option<usize>{
     Some(node)
 }
 unsafe fn verified_stock_icons(base:usize,scene:&Scene)->bool{
-    if scene.buttons.len()!=ICON_BY_LABEL.len(){
-        event(format!("PAUSE06 R10 R2 ICON STOCK rows={} expected=6",scene.buttons.len()));
+    if scene.buttons.len()<ICON_BY_LABEL.len() || scene.buttons.len()>64{
+        event(format!("PAUSE06 R10 R2 ICON STOCK rows={} outside supported bounds",scene.buttons.len()));
         return false;
     }
     for (label,expected) in ICON_BY_LABEL{
@@ -1000,7 +1061,7 @@ unsafe fn prepare_native_focus(base:usize,scene:&Scene,nodes:&[(usize,usize)],st
         event(format!("PAUSE06 R35 FOCUS SKIP stage={stage} custom normal bank unavailable"));
         return Ok(false);
     }
-    if !icon_property_layout_ok(base)||GetCurrentThreadId()!=scene.ui_thread||scene.buttons.len()!=6{
+    if !icon_property_layout_ok(base)||GetCurrentThreadId()!=scene.ui_thread||scene.buttons.len()<ICON_FOCUS_BY_LABEL.len()||scene.buttons.len()>64{
         event(format!("PAUSE06 R35 FOCUS SKIP stage={stage} property or scene guard"));
         return Ok(false);
     }
@@ -1108,6 +1169,9 @@ fn poll_native_icon(){
         if r.row.label==ACH_LABEL{
             let registered=bank==native_bank::BANK&&native_bank::live(base);
             let bound=registered&&matches!(active,private_icons::NORMAL|private_icons::FOCUS);
+            if matches!(property,private_icons::NORMAL|private_icons::FOCUS) {
+                native_trophy::audit(base,capture.scene.seq as usize,focused);
+            }
             log(&format!("PAUSE06 R35 WIDGET LIVE scene={} node={:08x} bank={bank:016x} property={property:08x} active={active:08x} focused={focused:?} registered={registered} custom_active={bound}",capture.scene.seq,r.node_id));
         }
         let name=match r.row.label{ACH_LABEL=>"ACHIEVEMENTS",SETTINGS_LABEL=>"SETTINGS",_=>"MAP"};
@@ -1124,6 +1188,7 @@ unsafe fn add_entry(base:usize,scene:&Scene)->Result<(),String>{
     if !mutation_helpers_ok(base)||!helpers_ok(base){return Err("native helper layout changed".into());}
     let stock=scene.buttons.iter().find(|b|b.label==SETTINGS_LABEL).ok_or("no Settings row")?;
     if !row_is_live(base,scene,stock){return Err("Settings row not live".into());}
+    if !r48a_install(base){return Err("R48A verified resolver unavailable; native menu preserved".into());}
     if word(stock.node,0x134)!=Some(0xFAD756AB){return Err("Settings path id differs from observed build".into());}
 
     // The sidebar contains UI children, not just the selectable sidebar buttons.
@@ -1220,6 +1285,7 @@ unsafe fn add_entry(base:usize,scene:&Scene)->Result<(),String>{
             before.len(),after.len(),count,after.contains(&c)));
     }
     let slot=stock.index;
+    event(format!("PAUSE06 R47 MENU settings_slot={} raw_children={} visible_buttons={}",slot,after.len(),scene.buttons.len()));
     if slot>after.len(){return Err("insertion slot exceeds actual child count".into());}
     // Pass the raw native child count to the game's unique-ID helper, and put
     // the new button immediately before the stock Settings child.
@@ -1284,13 +1350,14 @@ fn group_still_owned(base:usize,scene:&Scene)->bool{
     unique==1&&ptr(scene.panel,0x78)==Some(set)&&ptr(set,0)==Some(array)
 }
 fn selected_clone(base:usize,scene:&Scene)->Option<RouteIdentity>{
-    if scene.buttons.len()!=7||!group_still_owned(base,scene){return None;}
+    if scene.buttons.len()<2||scene.buttons.len()>64||!group_still_owned(base,scene){return None;}
     let mut targets=scene.buttons.iter().filter(|b|b.label==ACH_LABEL);
     let entry=targets.next()?;
     if targets.next().is_some(){return None;}
     let mut settings=scene.buttons.iter().filter(|b|b.label==SETTINGS_LABEL);
     let stock=settings.next()?;
     if settings.next().is_some()||!row_is_live(base,scene,entry)||!row_is_live(base,scene,stock){return None;}
+    if entry.index.checked_add(1)!=Some(stock.index){return None;}
     let id=word(entry.node,0x134)?;
     if id==0||exact_selected_id(base,scene)!=Some(id){return None;}
     for row in &scene.buttons{
