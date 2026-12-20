@@ -1288,6 +1288,63 @@ fn ensure_icon(state: &mut AppState, ov: &Overlay, id: usize) -> Option<u64> {
     Some(key)
 }
 
+/// Maps punctuation and symbol glyphs absent from PengVIn's HUD font atlas
+/// (printable ASCII plus `°`, `µ`, `·`, `×`, `–`) to readable supported equivalents.
+fn sanitize_hud_text(text: &str) -> Cow<'_, str> {
+    let needs_map = |c: char| {
+        matches!(
+            c,
+            '‹' | '›' | '│' | '⌄' | '↑' | '↓' | '←' | '→' | '✕' | '○' | '□' | '△'
+                | '“' | '”' | '‘' | '’' | '…' | '—'
+        )
+    };
+    if !text.chars().any(needs_map) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '‹' => out.push('<'),
+            '›' => out.push('>'),
+            '│' => out.push('|'),
+            '⌄' => out.push('v'),
+            '↑' => out.push_str("Up"),
+            '↓' => out.push_str("Down"),
+            '←' => out.push_str("Left"),
+            '→' => out.push_str("Right"),
+            '✕' => out.push('×'),
+            '○' => out.push('O'),
+            '□' => out.push_str("Square"),
+            '△' => out.push_str("Triangle"),
+            '“' | '”' => out.push('"'),
+            '‘' | '’' => out.push('\''),
+            '…' => out.push_str("..."),
+            '—' => out.push('–'),
+            other => out.push(other),
+        }
+    }
+    Cow::Owned(out)
+}
+
+fn draw_chevron(
+    ov: &Overlay,
+    cx: f32,
+    cy: f32,
+    half_w: f32,
+    half_h: f32,
+    point_right: bool,
+    col: [f32; 4],
+    thickness: f32,
+) {
+    let (tip_x, tail_x) = if point_right {
+        (cx + half_w, cx - half_w)
+    } else {
+        (cx - half_w, cx + half_w)
+    };
+    ov.draw_line(tail_x, cy - half_h, tip_x, cy, col, thickness);
+    ov.draw_line(tip_x, cy, tail_x, cy + half_h, col, thickness);
+}
+
 fn draw_text_fit(
     ov: &Overlay,
     text: &str,
@@ -1302,6 +1359,8 @@ fn draw_text_fit(
     if text.is_empty() || w <= 2.0 {
         return;
     }
+    let clean = sanitize_hud_text(text);
+    let text = clean.as_ref();
     let scale = (px_size / 18.0).clamp(0.45, 4.0);
     let (mw, _mh) = ov.measure_text(text, scale);
     let fit_scale = if mw > w && mw > 0.0 {
@@ -1823,12 +1882,41 @@ fn draw_sidebar_settings(state: &mut AppState, ov: &Overlay) {
         }
         draw_text_fit(ov, name, ox + 16.0 * s, y + 5.0 * s, 180.0 * s, 23.0 * s, 14.5 * s, rgba_f(fg, alpha), 0);
         if value.is_empty() {
-            draw_text_fit(ov, "›", ox + 302.0 * s, y + 8.0 * s, 26.0 * s, 32.0 * s, 20.0 * s, rgba_f(muted, alpha), 1);
+            draw_chevron(
+                ov,
+                ox + 315.0 * s,
+                y + 24.0 * s,
+                3.5 * s,
+                6.0 * s,
+                true,
+                rgba_f(muted, alpha),
+                (1.6 * s).max(1.2),
+            );
         } else {
             let ax = settings::value_arrow_x(page, i);
-            draw_text_fit(ov, "‹", ox + ax * s, y + 5.0 * s, 20.0 * s, 23.0 * s, 17.0 * s, rgba_f(muted, alpha), 1);
+            let arrow_col = rgba_f(muted, alpha);
+            let arrow_stroke = (1.5 * s).max(1.1);
+            draw_chevron(
+                ov,
+                ox + (ax + 10.0) * s,
+                y + 16.5 * s,
+                2.8 * s,
+                4.8 * s,
+                false,
+                arrow_col,
+                arrow_stroke,
+            );
             draw_text_fit(ov, value, ox + (ax + 20.0) * s, y + 5.0 * s, (285.0 - ax) * s, 23.0 * s, 13.5 * s, rgba_f(fg, alpha), 1);
-            draw_text_fit(ov, "›", ox + 305.0 * s, y + 5.0 * s, 23.0 * s, 23.0 * s, 17.0 * s, rgba_f(muted, alpha), 1);
+            draw_chevron(
+                ov,
+                ox + 316.5 * s,
+                y + 16.5 * s,
+                2.8 * s,
+                4.8 * s,
+                true,
+                arrow_col,
+                arrow_stroke,
+            );
         }
         draw_text_fit(ov, desc, ox + 16.0 * s, y + 31.0 * s, 312.0 * s, 28.0 * s, 11.5 * s, rgba_f(muted, alpha), 0);
         ov.draw_rect(ox + 16.0 * s, y + 62.0 * s, 312.0 * s, s.max(1.0), rgba_f(t.divider, alpha), 0.0);
@@ -2003,7 +2091,7 @@ fn draw_hub_keyboard(state: &AppState, ov: &Overlay, g: Geometry, t: &crate::the
     ov.draw_rect(hx(f.x + 22.0), hy(field_y), hs(field_w), hs(46.0), rgba_f(pal.field, alpha), hs(fr));
     ov.draw_outline(hx(f.x + 22.0), hy(field_y), hs(field_w), hs(46.0), rgba_f(pal.edge, alpha), hs(fr), 1.0);
     let at = state.hub.cursor_byte();
-    let shown = format!("{}│{}", &state.hub.query[..at], &state.hub.query[at..]);
+    let shown = format!("{}|{}", &state.hub.query[..at], &state.hub.query[at..]);
     draw_text_fit(ov, &shown, hx(f.x + 37.0), hy(field_y), hs(field_w - 30.0), hs(46.0), hs(18.0), rgba_f(key_readable(pal.field, pal.fg), alpha), 0);
 
     for (i, slot) in state.hub.slots().iter().enumerate() {
@@ -2270,5 +2358,14 @@ mod tests {
         // An actual mouse wheel or click switches back to keyboard/mouse hints.
         assert!(app.on_mouse(0, 0, 0, 1));
         assert!(!app.controller_hint);
+    }
+
+    #[test]
+    fn sanitize_hud_text_replaces_missing_pengvin_atlas_glyphs() {
+        assert!(matches!(sanitize_hud_text("LB + RB · 100% × 2"), Cow::Borrowed(_)));
+        assert_eq!(sanitize_hud_text("D-Pad ↑ + D-Pad ←"), "D-Pad Up + D-Pad Left");
+        assert_eq!(sanitize_hud_text("✕ ○ □ △"), "× O Square Triangle");
+        assert_eq!(sanitize_hud_text("‹ 100% › │ ⌄"), "< 100% > | v");
+        assert_eq!(sanitize_hud_text("“Quote”… — ok"), "\"Quote\"... – ok");
     }
 }
