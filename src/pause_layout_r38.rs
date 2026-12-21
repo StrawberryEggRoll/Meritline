@@ -123,6 +123,12 @@ pub fn moved(n:usize,page:usize,row:usize,step:i32)->(usize,usize){
     let next=if step<0{i.saturating_sub(step.unsigned_abs() as usize)}else{i.saturating_add(step as usize)};
     split(n,next)
 }
+/// One step up or down that wraps from one end of a list to the other.
+pub fn cycled(n:usize,index:usize,down:bool)->usize{
+    if n==0{return 0;}
+    let i=index.min(n-1);
+    if down{(i+1)%n}else{(i+n-1)%n}
+}
 pub fn filter_step(index:usize,next:bool)->usize{(index+if next{1}else{TABS.len()-1})%TABS.len()}
 #[cfg(test)]
 mod tests{
@@ -186,6 +192,10 @@ mod tests{
         assert_eq!(moved(54,0,7,1),(1,0));assert_eq!(moved(54,1,0,-1),(0,7));
         assert_eq!(moved(54,6,5,1),(6,5));assert_eq!(moved(0,42,7,1),(0,0));
         assert_eq!(moved(54,0,0,-1),(0,0));assert_eq!(moved(54,0,2,8),(1,2));
+    }
+    #[test]fn lists_wrap_round(){
+        assert_eq!(cycled(54,53,true),0);assert_eq!(cycled(54,0,false),53);assert_eq!(cycled(54,7,true),8);
+        assert_eq!(cycled(1,0,true),0);assert_eq!(cycled(0,3,false),0);
     }
     #[test]fn hit_test_agrees_with_drawn_rows_and_tabs(){
         assert_eq!(row_hit(100.,221.),Some(0));assert_eq!(row_hit(100.,298.),Some(0));

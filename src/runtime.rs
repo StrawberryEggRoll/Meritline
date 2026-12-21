@@ -9,6 +9,8 @@ mod cfg_remap {
     }
 }
 use crate::draw::{self, Canvas};
+#[path="stick_nav.rs"]
+mod stick_nav;
 #[path="input_lock.rs"]
 mod input_lock;
 #[path="isolated_toast.rs"]
@@ -338,6 +340,19 @@ impl Pad {
         }
     }
     fn connected(&self)->bool {self.get.is_some_and(|get| (0..4).any(|i|unsafe{get(i,&mut XINPUT_STATE::default())}==0))}
+    /// The left stick pushed the furthest among the controllers, in -1..1, up and right positive.
+    fn left_stick(&self) -> (f32,f32) {
+        let mut best = crate::sony_input::stick().unwrap_or((0.0,0.0));
+        let Some(get) = self.get else { return best; };
+        for i in 0..4 {
+            let mut state = XINPUT_STATE::default();
+            if unsafe { get(i, &mut state) } == 0 {
+                let (x,y) = (state.lx as f32/32767.0, state.ly as f32/32767.0);
+                if x.abs().max(y.abs()) > best.0.abs().max(best.1.abs()) { best = (x,y); }
+            }
+        }
+        best
+    }
     fn buttons(&self) -> [u16;5] {
         let mut all = [0;5];
         all[4] = crate::sony_input::latest().unwrap_or(0);
@@ -489,6 +504,7 @@ fn ui(rx: Receiver<(u32, u32)>) {
     let mut last_home=Instant::now()-Duration::from_secs(2);
     let mut home_held=false;
     let mut prev_pad = [0u16;5];
+    let mut stick_nav = stick_nav::StickNav::new();
     let mut last_locale = Instant::now() - Duration::from_secs(5);
     let mut previous_locale_read: Option<Option<(crate::locale::Locale,u32)>> = None;
     log("title language: reading native SettingsProfileSettings; no Windows/LARP fallback");
@@ -621,6 +637,9 @@ fn ui(rx: Receiver<(u32, u32)>) {
         let pause_ps=match prefs.interface_style { 2=>false, 3=>true, _=>draw::dashboard::pause_platform(device,prefs.prompt_mode,prefs.effective_interface()==3) };
         use crate::settings as cfg;
         let pad_down = |mask: u16| focused && cfg::controller_edge(mask,b,prev_pad);
+        let stick=if focused&&list_open&&!native_quiet {let (x,y)=pad.left_stick();stick_nav.sample(x,y,Instant::now())} else {stick_nav.block();0};
+        // A direction from the D-pad or the left stick.
+        let nav_down = |mask: u16| pad_down(mask) || stick&mask!=0;
         // A physical Sony pad and its virtual XInput mirror may report
         // the same shoulder on different polls. Coalesce held state.
         let pause_tab_down=|mask:u16| mask!=0&&focused&&list_open&&hub_open&&b.iter().any(|v|*v&mask==mask)&&!prev_pad.iter().any(|v|*v&mask==mask);
@@ -663,7 +682,7 @@ fn ui(rx: Receiver<(u32, u32)>) {
                 draw::dashboard::nav_hit(g,s,&prefs,clicked_hint,(n&0xffff) as f32,((n>>16)&0xffff) as f32)})
         }else{clicked.and_then(|(x,y)|draw::nav_target(&prefs,clicked_hint,x,y))};
         let pad_edge=(0..b.len()).any(|i|b[i]&!prev_pad[i]&cfg::DIGITAL!=0);
-        let next_hint=if focused && pad_edge {true} else if focused&&(keyboard_pressed||settings_pressed||achievements_pressed||mouse!=0||(0..keys.len()).any(|i|pressed(i))){false}else{controller_hint};
+        let next_hint=if focused && (pad_edge||stick!=0) {true} else if focused&&(keyboard_pressed||settings_pressed||achievements_pressed||mouse!=0||(0..keys.len()).any(|i|pressed(i))){false}else{controller_hint};
         if next_hint!=controller_hint {controller_hint=next_hint;list_dirty=true;}
         let remap_was_active=hub_remap.is_some();
         if let Some((start,row,mut armed,mut candidate,mut pc))=hub_remap {
@@ -784,7 +803,7 @@ fn ui(rx: Receiver<(u32, u32)>) {
                     else if !hub.editing && (settings_pressed || settings_pad_pressed || achievements_pressed || achievements_pad_pressed) {
                         hub.action(if settings_pressed || settings_pad_pressed {HA::Right} else {HA::Left},&progress,ps,can_type)
                     }
-                    else if hub.pause_settings_row().is_some() && (hub_clicked.is_some() || pressed(11)||pressed(12)||pad_down(0x4)||pad_down(0x8)||pressed(13)||pad_down(0x1000)) {
+                    else if hub.pause_settings_row().is_some() && (hub_clicked.is_some() || pressed(11)||pressed(12)||nav_down(0x4)||nav_down(0x8)||pressed(13)||pad_down(0x1000)) {
                         let mut target=None;let mut dir=1;let mut slider=None;
                         if let Some((x,y))=hub_clicked{
                             if let Some(i)=hub.pause_settings_click(x,y){
@@ -792,7 +811,7 @@ fn ui(rx: Receiver<(u32, u32)>) {
                                 else if i==9&& (640. ..=845.).contains(&x){slider=Some((i,((x-650.)/185.).clamp(0.,1.)));}
                                 else if matches!(i,7|8|14|17)|| (matches!(i,6|10|11|12|13|15|16)&&x>=920.){target=Some(i);dir=if x<960.&&matches!(i,6|10|11|12|13|15|16){-1}else{1};}
                             }else if hub.remap_footer(x,y)==Some(true){target=hub.pause_settings_row();}else{let _=hub.click(x,y,&progress,ps,can_type);}
-                        }else{target=hub.pause_settings_row();dir=if pressed(11)||pad_down(0x4){-1}else{1};}
+                        }else{target=hub.pause_settings_row();dir=if pressed(11)||nav_down(0x4){-1}else{1};}
                         if let Some((i,t))=slider{match i{9=>prefs.volume=(t*4.).round() as usize,_=>{}}}
                         if let Some(i)=target{match i{0..=5=>{if hub_clicked.is_some()||pressed(13)||pad_down(0x1000){hub_remap=Some((Instant::now(),i,false,cfg_remap::Candidate::Empty,cfg::PadCapture::default()));hub.remap_text=Some(if i%2==0{crate::locale::interface("Press a button...")}else{crate::locale::interface("Press a key...")}.into());}},6=>apply=Some((1,6,dir)),7=>apply=Some((2,0,dir)),8=>apply=Some((2,1,dir)),9=>apply=Some((2,2,dir)),10=>apply=Some((2,4,dir)),11=>apply=Some((2,5,dir)),12=>apply=Some((2,6,dir)),13=>apply=Some((2,7,dir)),14=>{if hub_clicked.is_some()||pressed(13)||pad_down(0x1000){preview_requested=true;}},15=>apply=Some((3,5,dir)),16=>apply=Some((3,cfg::THEME_ROW,dir)),17=>{if hub_clicked.is_some()||pressed(13)||pad_down(0x1000){apply=Some((3,cfg::FOLDER_ROW,dir));}},_=>{}}}
                         HO::Changed
@@ -800,10 +819,10 @@ fn ui(rx: Receiver<(u32, u32)>) {
                     else if let Some((x,y))=hub_clicked{hub.click(x,y,&progress,ps,can_type)}
                     else if pressed(11){hub.action(HA::Left,&progress,ps,can_type)}
                     else if pressed(12){hub.action(HA::Right,&progress,ps,can_type)}
-                    else if pressed(1)||pad_down(0x4){hub.action(HA::Prev,&progress,ps,can_type)}
-                    else if pressed(2)||pad_down(0x8){hub.action(HA::Next,&progress,ps,can_type)}
-                    else if pressed(9)||pad_down(0x1){hub.action(HA::Up,&progress,ps,can_type)}
-                    else if pressed(10)||pad_down(0x2){hub.action(HA::Down,&progress,ps,can_type)}
+                    else if pressed(1)||nav_down(0x4){hub.action(HA::Prev,&progress,ps,can_type)}
+                    else if pressed(2)||nav_down(0x8){hub.action(HA::Next,&progress,ps,can_type)}
+                    else if pressed(9)||nav_down(0x1){hub.action(HA::Up,&progress,ps,can_type)}
+                    else if pressed(10)||nav_down(0x2){hub.action(HA::Down,&progress,ps,can_type)}
                     else if pressed(13)||pad_down(0x1000){hub.action(HA::Pin,&progress,ps,can_type)}
                     else{HO::None}
                 }
@@ -819,10 +838,10 @@ fn ui(rx: Receiver<(u32, u32)>) {
                 else if pressed(8)||pad_down(0x8000){hub.action(HA::Sort,&progress,ps,can_type)}
                 else if pressed(1)||(native_pause_origin&&!hub.editing&&pad_down(0x100)){hub.action(HA::Prev,&progress,ps,can_type)}
                 else if pressed(2)||(native_pause_origin&&!hub.editing&&pad_down(0x200)){hub.action(HA::Next,&progress,ps,can_type)}
-                else if pressed(11)||pad_down(0x4){hub.action(HA::Left,&progress,ps,can_type)}
-                else if pressed(12)||pad_down(0x8){hub.action(HA::Right,&progress,ps,can_type)}
-                else if pressed(9)||pad_down(0x1){hub.action(HA::Up,&progress,ps,can_type)}
-                else if pressed(10)||pad_down(0x2){hub.action(HA::Down,&progress,ps,can_type)}
+                else if pressed(11)||nav_down(0x4){hub.action(HA::Left,&progress,ps,can_type)}
+                else if pressed(12)||nav_down(0x8){hub.action(HA::Right,&progress,ps,can_type)}
+                else if pressed(9)||nav_down(0x1){hub.action(HA::Up,&progress,ps,can_type)}
+                else if pressed(10)||nav_down(0x2){hub.action(HA::Down,&progress,ps,can_type)}
                 else{HO::None};
             if native_pause_origin && before_tab!=hub.pause_tab_index(){
                 let sent=nav_sound.tick(prefs.volume);
@@ -871,12 +890,12 @@ fn ui(rx: Receiver<(u32, u32)>) {
                             list_dirty=true;
                         }
                     }
-                } else if pressed(9)||pad_down(0x1) {
+                } else if pressed(9)||nav_down(0x1) {
                     settings_row=(settings_row+cfg::page_rows(settings_page)-1)%cfg::page_rows(settings_page);list_dirty=true;
-                } else if pressed(10)||pressed(14)||pad_down(0x2) {
+                } else if pressed(10)||pressed(14)||nav_down(0x2) {
                     settings_row=(settings_row+1)%cfg::page_rows(settings_page);list_dirty=true;
-                } else if pressed(11)||pressed(12)||pressed(13)||pad_down(0x4)||pad_down(0x8)||pad_down(0x1000) {
-                    let left=pressed(11)||pad_down(0x4);
+                } else if pressed(11)||pressed(12)||pressed(13)||nav_down(0x4)||nav_down(0x8)||pad_down(0x1000) {
+                    let left=pressed(11)||nav_down(0x4);
                     if settings_page==cfg::ROOT {
                         if !left && settings_row<cfg::page_rows(cfg::ROOT) {settings_page=settings_row+1;settings_row=0;}
                     } else if settings_page==1&&(settings_row<6&&settings_row%2==0) {
@@ -895,8 +914,8 @@ fn ui(rx: Receiver<(u32, u32)>) {
             } else if pressed(13)||pad_down(0x1000) {
                 hub_open=true;hub.leave();list_dirty=true;log("achievement hub: open native pilot");
             } else if pad_down(0x2000)||(pressed(16)&&input_lock::installed()) {list_open=false;list_dirty=true;}
-            else if (pressed(1)||pressed(9)||pressed(11)||pad_down(0x4)||pad_down(0x1))&&list_page>0 {list_page-=1;list_dirty=true;}
-            else if (pressed(2)||pressed(10)||pressed(12)||pad_down(0x8)||pad_down(0x2))&&list_page+1<draw::pages() {list_page+=1;list_dirty=true;}
+            else if (pressed(1)||pressed(9)||pressed(11)||nav_down(0x4)||nav_down(0x1))&&list_page>0 {list_page-=1;list_dirty=true;}
+            else if (pressed(2)||pressed(10)||pressed(12)||nav_down(0x8)||nav_down(0x2))&&list_page+1<draw::pages() {list_page+=1;list_dirty=true;}
         }
         if let Some((page,row,dir))=apply {
             match (page,row) {

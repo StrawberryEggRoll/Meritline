@@ -34,6 +34,12 @@ extern "system" {
 }
 static SAMPLE:Mutex<Option<(Instant,u16)>>=Mutex::new(None);
 fn publish(sample:Option<u16>) { if let Ok(mut s)=SAMPLE.lock(){*s=sample.map(|b|(Instant::now(),b));} }
+static STICK:Mutex<Option<(Instant,(u8,u8))>>=Mutex::new(None);
+/// Left stick in -1..1, up and right positive.
+pub fn stick()->Option<(f32,f32)>{
+    let axis=|v:u8|((v as f32-128.)/127.).clamp(-1.,1.);
+    STICK.lock().ok().and_then(|s|s.as_ref().filter(|(at,_)|at.elapsed()<Duration::from_millis(350)).map(|(_,(x,y))|(axis(*x),-axis(*y))))
+}
 pub fn latest()->Option<u16>{SAMPLE.lock().ok().and_then(|s|s.as_ref().filter(|(at,_)|at.elapsed()<Duration::from_millis(350)).map(|(_,b)|*b))}
 
 // Input-report offsets are protocol facts documented at https://nondebug.github.io/dualsense/.
@@ -98,6 +104,7 @@ fn worker(){
                 if unsafe{ReadFile(dev.0,report.as_mut_ptr().cast(),len as u32,&mut count,null_mut())}==0||count==0||count as usize>len{break;}
                 if let Some(mask)=decode(pid,&report[..count as usize]){
                     if !announced{crate::runtime::log("native PS: recognized input report; PS button enabled");announced=true;}
+                    if let Ok(mut s)=STICK.lock(){*s=pad_reports::left_stick(pid,&report[..count as usize]).map(|v|(Instant::now(),v));}
                     publish(Some(mask));
                 }else{
                     publish(None);
@@ -119,6 +126,10 @@ mod tests{
         assert_eq!(super::decode(0x09cc,&bt),Some(0x400));
     }
     use super::*;
+    #[test]fn left_stick_bytes(){
+        let mut usb=[0;64];usb[0]=1;usb[1]=10;usb[2]=250;assert_eq!(pad_reports::left_stick(0x0ce6,&usb),Some((10,250)));
+        let mut bt=[0;78];bt[0]=0x11;bt[3]=128;bt[4]=0;assert_eq!(pad_reports::left_stick(0x09cc,&bt),Some((128,0)));
+    }
     #[test]fn usb_ps_and_navigation(){let mut r=[0;64];r[0]=1;r[8]=8;assert_eq!(decode(0x0ce6,&r),Some(0));r[8]=0x21;r[9]=3;r[10]=1;assert_eq!(decode(0x0ce6,&r),Some(0x1709));}
     #[test]fn extended_bt(){let mut r=[0;78];r[0]=0x31;r[9]=0x48;assert_eq!(decode(0x0ce6,&r),Some(0x2000));r[0]=1;assert_eq!(decode(0x0ce6,&r),Some(1));assert_eq!(decode(0x0ce6,&r[..3]),None);}
 }
