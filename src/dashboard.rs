@@ -1020,7 +1020,7 @@ pub fn render(hub:&Hub,p:&Progress,icons:&[Option<Icon>],ps:bool,g:Geometry,_can
     assert_eq!(h.click(100.,250.,&p,false,false),Outcome::Changed);
     assert_eq!(h.pause_community_selection(),Some(0));
     assert_eq!(h.click(1300.,380.,&p,false,false),Outcome::OpenSupport);
-    assert_eq!(h.click(1060.,116.,&p,false,false),Outcome::None);
+    assert_eq!(h.click(1190.,116.,&p,false,false),Outcome::None);
     h.action(Action::Left,&p,false,false);assert_eq!(h.pause_tab_index(),Some(4));
     assert_eq!(h.action(Action::Down,&p,false,false),Outcome::Changed);assert_eq!(h.settings_selected,1);
     assert_eq!(h.action(Action::Pin,&p,false,false),Outcome::None);
