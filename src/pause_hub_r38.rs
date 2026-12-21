@@ -496,7 +496,7 @@ fn settings_preview(a:&mut Paint,hub:&Hub,p:&crate::settings::Preferences,contro
     for group in 0..3 { rows.extend(match group{
         0=>vec![(tr("Open / close overlay"),cfg::controller_name(p.controller)),(tr("Keyboard"),cfg::shortcut_name(p.shortcut)),(crate::locale::interface("Previous tab"),cfg::controller_name(p.achievements_pad)),(tr("Keyboard"),cfg::shortcut_name(p.achievements_key)),(crate::locale::interface("Next tab"),cfg::controller_name(p.settings_pad)),(tr("Keyboard"),cfg::shortcut_name(p.settings_key)),(tr("Controller icons"),p.prompt_label().into())],
         1=>vec![(tr("Unlock notifications"),on(p.notifications).into()),(tr("Notification sound"),on(p.sound).into()),(tr("Volume"),format!("{}%",p.volume_pct())),(tr("Notification position"),p.position_label().into()),(tr("Notification duration"),format!("{} s",p.notification_seconds())),(crate::locale::interface("Notification style"),p.notification_label().into()),(crate::locale::interface("Test variant"),p.preview_label().into()),(tr("Test notification"),String::new())],
-        _=>vec![(crate::locale::interface("Interface style"),p.interface_label().into()),(tr("Theme"),theme.name.clone()),(tr("Open themes folder"),String::new())],
+        _=>vec![(crate::locale::interface("Interface style"),p.interface_label().into()),(tr("Theme"),crate::locale::theme_name(&theme.name).to_owned()),(tr("Open themes folder"),String::new())],
     }); }
     let descriptions=[
         ("Choose the controller button used to open and close the Meritline overlay.","Defina o botão do controle utilizado para abrir e fechar o painel da Meritline."),

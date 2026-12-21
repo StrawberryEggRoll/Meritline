@@ -24,6 +24,10 @@ pub fn interface_for(l:Locale,key:&'static str)->&'static str {
     }).unwrap_or(key)
 }
 pub fn interface(key:&'static str)->&'static str { interface_for(active(),key) }
+/// The shipped themes' names in the interface language; a custom theme keeps its own name.
+pub fn theme_name(name:&str)->&str {
+    match name { "Classic"=>interface("Classic"), "Dusk"=>interface("Dusk"), "Midnight"=>interface("Midnight"), _=>name }
+}
 // pt/en are confirmed in the title's saved profile. Remaining aliases are candidates,
 // derived from language tags, not measured title profiles. Unknown hashes stay neutral.
 pub const TAGS: &[(Locale,&[&str])] = &[
@@ -76,7 +80,7 @@ pub fn text(w:Word)->&'static str {
         Locale::PtPt=>["Conquistas","Todas as conquistas","Conquista desbloqueada"],
         Locale::Ru=>["Достижения","Все достижения","Достижение разблокировано"],
         Locale::Es=>["Logros","Todos los logros","Logro desbloqueado"],
-        Locale::Fr=>["Succès","Tous les succès","Succès déverrouillé"],
+        Locale::Fr=>["Succès","Tous les succès","Succès débloqué"],
         Locale::De=>["Erfolge","Alle Erfolge","Erfolg freigeschaltet"],
         Locale::It=>["Obiettivi","Tutti gli obiettivi","Obiettivo sbloccato"],
         Locale::Pl=>["Osiągnięcia","Wszystkie osiągnięcia","Odblokowano osiągnięcie"],
@@ -101,7 +105,9 @@ mod catalog_tests {
             let key=cols[0]; assert!(seen.insert(key));
             for l in ALL { assert_eq!(interface_for(l,key),cols[column(l)]); }
         }
-        assert_eq!(seen.len(),94);
+        assert_eq!(seen.len(),150);
+        for (name,fr) in [("Classic","Classique"),("Dusk","Crépuscule"),("Midnight","Minuit")] { assert_eq!(interface_for(Locale::Fr,name),fr); }
+        assert_eq!(theme_name("Mon thème"),"Mon thème");
         assert_eq!(interface_for(Locale::Pt,"Settings"),"Configurações");
         assert_eq!(interface_for(Locale::PtPt,"Settings"),"Definições");
         assert_eq!(interface_for(Locale::Ja,"Settings"),"設定");

@@ -771,7 +771,7 @@ pub fn preferences(p:&crate::settings::Preferences,page:usize,selected:usize,s:f
                 (tr("Interface scale","Escala da interface"),format!("{}%",p.scale_pct()),tr("Relative to the game window","Relativa à janela do jogo").into()),
                 (tr("Panel opacity","Opacidade do painel"),format!("{}%",p.opacity_pct()),tr("Sidebar transparency","Transparência da barra lateral").into()),
                 (tr("Panel side","Lado do painel"),if p.right_side{tr("Right","Direita")}else{tr("Left","Esquerda")}.into(),tr("Edge of the game window","Borda da janela do jogo").into()),
-                (tr("Theme","Tema"),themes.name.to_owned(),theme_desc),
+                (tr("Theme","Tema"),crate::locale::theme_name(themes.name).to_owned(),theme_desc),
                 (tr("Open themes folder","Abrir pasta themes"),String::new(),folder_desc.into()),
                 (cfg::new_text("Interface style","Estilo da interface"),p.interface_label().into(),cfg::new_text("Gamerscore or local trophies","Gamerscore ou troféus locais").into()),
                 reset],
