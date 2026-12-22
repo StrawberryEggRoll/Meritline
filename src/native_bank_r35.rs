@@ -16,13 +16,13 @@ const REGISTER_SIG:[u8;248]=[0x41,0x57,0x41,0x56,0x56,0x57,0x55,0x53,0x48,0x83,0
 const CALLER_SIG:[u8;22]=[0x49,0x8b,0x0e,0x4c,0x8d,0x74,0x24,0x24,0x49,0x89,0xd8,0x4d,0x89,0xf9,0x4c,0x89,0xf2,0xe8,0x1b,0xba,0x60,0xff];
 const PROPERTY_SIG:[u8;36]=[0x48,0x8b,0x81,0x88,0x01,0x00,0x00,0x48,0x89,0xce,0x4c,0x8b,0xac,0x24,0x90,0x00,0x00,0x00,0x4c,0x89,0xcf,0x4c,0x89,0xc3,0x48,0x89,0x02,0x8b,0x81,0x90,0x01,0x00,0x00,0x41,0x89,0x00];
 
-type Alloc=unsafe extern "system" fn(usize)->usize;
-type Ctor=unsafe extern "system" fn(usize)->usize;
-type Insert=unsafe extern "system" fn(usize,u32,usize)->u8;
-type AddRef=unsafe extern "system" fn(usize);
+type Alloc=unsafe extern "win64" fn(usize)->usize;
+type Ctor=unsafe extern "win64" fn(usize)->usize;
+type Insert=unsafe extern "win64" fn(usize,u32,usize)->u8;
+type AddRef=unsafe extern "win64" fn(usize);
 // Exact Win64 caller at 0x274E9AF: RCX points to a manager pointer,
 // RDX is a handle output, R8 carries the 64-bit name, R9 owns the TXD.
-type Register=unsafe extern "system" fn(*mut usize,*mut u32,u64,usize);
+type Register=unsafe extern "win64" fn(*mut usize,*mut u32,u64,usize);
 
 struct Registered{root:usize,handle:u32,entries:[(u32,usize);2]}
 static READY_BANK:OnceLock<Registered>=OnceLock::new();
@@ -167,7 +167,7 @@ unsafe fn register_private(base:usize,objects:[usize;2],before:&Stock)->Result<R
 pub(super) unsafe fn ensure(base:usize,ui_thread:u32)->bool{
     if READY_BANK.get().is_some(){return live(base);}
     if TRIED.load(O){return false;}
-    if GetCurrentThreadId()!=ui_thread{skip("UI callback thread");return false;}
+    if super::current_thread_id()!=ui_thread{skip("UI callback thread");return false;}
     if !signatures(base){skip("native register/constructor/property signatures");return false;}
     let mgr=base+MANAGER;
     let Some(before)=stock(base)else{skip("stock bank snapshot");return false;};

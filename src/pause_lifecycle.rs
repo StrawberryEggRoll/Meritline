@@ -3,6 +3,7 @@
 //! R35 leaves both native callbacks intact. Only verified host confirm input can request the Hub.
 //! Adds one independently owned row and routes only its validated launch to Meritline.
 use super::{images, executable, read_slot, patch_if, log, Image};
+#[cfg(windows)]
 use crate::win::{GetCurrentProcess, ReadProcessMemory};
 use std::ffi::{c_void,c_char};
 use std::sync::atomic::{AtomicBool,AtomicUsize, AtomicU32, Ordering};
@@ -44,12 +45,32 @@ static LAST_APP: AtomicU32 = AtomicU32::new(0);
 static READ_FAIL: AtomicUsize = AtomicUsize::new(0);
 const O: Ordering = Ordering::SeqCst;
 
+#[cfg(windows)]
 #[link(name="kernel32")]
 extern "system" {
     fn GetModuleHandleExW(flags: u32, name_or_address: *const u16, module: *mut *mut c_void) -> i32;
     fn GetCurrentThreadId() -> u32;
     fn WriteProcessMemory(process:*mut c_void,address:*mut c_void,buffer:*const c_void,size:usize,written:*mut usize)->i32;
 }
+#[cfg(windows)]
+fn current_thread_id() -> u32 { unsafe { GetCurrentThreadId() } }
+#[cfg(not(windows))]
+fn current_thread_id() -> u32 { super::platform_tid() }
+#[cfg(windows)]
+fn pin_module(addr: usize) -> bool {
+    let mut module = std::ptr::null_mut();
+    unsafe { GetModuleHandleExW(5, addr as *const u16, &mut module) != 0 }
+}
+#[cfg(not(windows))]
+fn pin_module(_addr: usize) -> bool { true }
+#[cfg(not(windows))]
+fn claim_row(row: usize) -> bool { super::platform_claim_row(row) }
+#[cfg(windows)]
+fn claim_row(_row: usize) -> bool { true }
+#[cfg(not(windows))]
+fn row_owner(row: usize) -> u32 { super::platform_row_owner(row) }
+#[cfg(windows)]
+fn row_owner(_row: usize) -> u32 { 0 }
 // R28A: embedded original artwork; no GPU calls or dictionary mutation.
 #[used]
 static TROPHY_NORMAL: [u8;16384] = *include_bytes!("trophy_normal.rgba");
@@ -86,21 +107,29 @@ fn trophy_asset_check() {
 }
 fn read<const N:usize>(address:usize)->Option<[u8;N]> {
     if address < 0x10000 || address.checked_add(N).is_none() {return None;}
-    let mut data=[0u8;N]; let mut got=0usize;
-    let ok=unsafe{ReadProcessMemory(GetCurrentProcess(),address as *const c_void,data.as_mut_ptr().cast(),N,&mut got)};
-    (ok!=0&&got==N).then_some(data)
+    let mut data=[0u8;N];
+    #[cfg(windows)]
+    {
+        let mut got=0usize;
+        let ok=unsafe{ReadProcessMemory(GetCurrentProcess(),address as *const c_void,data.as_mut_ptr().cast(),N,&mut got)};
+        return (ok!=0&&got==N).then_some(data);
+    }
+    #[cfg(not(windows))]
+    {
+        return super::platform_read(address, &mut data).then_some(data);
+    }
 }
 fn field32(ptr:*mut c_void, offset:usize)->Option<u32>{
     if ptr.is_null(){return None;}
     read::<4>((ptr as usize).checked_add(offset)?).map(u32::from_le_bytes)
 }
-type Native = unsafe extern "system" fn(*mut c_void,usize,usize,usize)->usize;
+type Native = unsafe extern "win64" fn(*mut c_void,usize,usize,usize)->usize;
 unsafe fn forward(index:usize,p:*mut c_void,a:usize,b:usize,c:usize)->usize {
     // All original addresses are published before the first slot is changed.
     let f:Native=std::mem::transmute(ORIGINAL[index].load(O));
     f(p,a,b,c)
 }
-unsafe extern "system" fn enter(p:*mut c_void,a:usize,b:usize,c:usize)->usize {
+unsafe extern "win64" fn enter(p:*mut c_void,a:usize,b:usize,c:usize)->usize {
     let result=forward(0,p,a,b,c);
     match field32(p,0x188) {
         Some(LANDING)=>{
@@ -120,14 +149,14 @@ unsafe extern "system" fn enter(p:*mut c_void,a:usize,b:usize,c:usize)->usize {
     }
     result
 }
-unsafe extern "system" fn exit(p:*mut c_void,a:usize,b:usize,c:usize)->usize {
+unsafe extern "win64" fn exit(p:*mut c_void,a:usize,b:usize,c:usize)->usize {
     let addr=p as usize;
     if addr!=0 && field32(p,0x188)==Some(LANDING) {
         if ACTIVE.compare_exchange(addr,0,O,O).is_ok(){READY.store(0,O);EXIT.fetch_add(1,O);capture_exit(addr);}
     }
     forward(1,p,a,b,c)
 }
-unsafe extern "system" fn launch(p:*mut c_void,a:usize,b:usize,c:usize)->usize {
+unsafe extern "win64" fn launch(p:*mut c_void,a:usize,b:usize,c:usize)->usize {
     if let Some(app)=field32(p,0x20){
         LAST_APP.store(app,O);LAUNCH.fetch_add(1,O);
         if app==SETTINGS{SETTINGS_LAUNCH.fetch_add(1,O);}
@@ -140,7 +169,7 @@ unsafe extern "system" fn launch(p:*mut c_void,a:usize,b:usize,c:usize)->usize {
     } else {READ_FAIL.fetch_add(1,O);}
     forward(2,p,a,b,c)
 }
-unsafe extern "system" fn action(p:*mut c_void,a:usize,b:usize,c:usize)->usize{
+unsafe extern "win64" fn action(p:*mut c_void,a:usize,b:usize,c:usize)->usize{
     let n=ACTION_CALLS.fetch_add(1,O);
     if let Some(app)=field32(p,0x20){
         if n<128 {
@@ -182,13 +211,18 @@ pub(super) unsafe fn run(){
     trophy_asset_check();
     log("PAUSE06 NATIVE ENTRY R10 R2: waiting for verified layout; experimental native entry");
     let t=Instant::now();
+    let mut reported=false;
     let image=loop {
         let mut hits=images().into_iter().filter(|m|matches_layout(m));
         if let Some(m)=hits.next(){
             if hits.next().is_some(){log("PAUSE06 SKIP ambiguous layout");return;}
             break m;
         }
-        if t.elapsed()>Duration::from_secs(120){for m in images(){report_layout_failure(&m);}log("PAUSE06 SKIP exact layout not found (possibly unsupported or already hooked)");return;}
+        if !reported && t.elapsed()>Duration::from_secs(2){
+            reported=true;
+            for m in images(){report_layout_failure(&m);}
+        }
+        if t.elapsed()>Duration::from_secs(120){log("PAUSE06 SKIP exact layout not found (possibly unsupported or already hooked)");return;}
         std::thread::sleep(Duration::from_millis(500));
     };
     if !matches_layout(&image){log("PAUSE06 SKIP layout changed");return;}
@@ -196,9 +230,8 @@ pub(super) unsafe fn run(){
     if EVENTS.set(tx).is_err() || CLOCK.set(Instant::now()).is_err(){log("PAUSE06 SKIP already initialized");return;}
     BASE.store(image.base,O);
     let hooks=[enter as *const () as usize,exit as *const () as usize,launch as *const () as usize,action as *const () as usize];
-    // The callbacks must never outlive this DLL. PIN | FROM_ADDRESS.
-    let mut module=std::ptr::null_mut();
-    if GetModuleHandleExW(5,hooks[0] as *const u16,&mut module)==0{log("PAUSE06 SKIP DLL pin failed");return;}
+    // The callbacks must never outlive this module.
+    if !pin_module(hooks[0]){log("PAUSE06 SKIP DLL pin failed");return;}
     log("PAUSE06 R47F deferred cooperative resolver; guest entry untouched");
     for i in 0..SLOTS.len() {ORIGINAL[i].store(image.base+TARGETS[i],O);}
     for i in 0..SLOTS.len() {
@@ -278,18 +311,26 @@ unsafe fn class(base:usize,p:usize)->Option<usize>{
     let vt=ptr(p,0)?;
     if !image_addr(base,vt){return None;}
     let entry=ptr(vt,0)?;
+    #[cfg(windows)]
     if !image_addr(base,entry) || !executable(entry){return None;}
+    #[cfg(not(windows))]
+    if !executable(entry){return None;}
     Some(vt-base)
 }
 unsafe fn helpers_ok(base:usize)->bool{
     LOOKUPS.iter().all(|(rva,bytes)| executable(base+*rva) && read::<16>(base+*rva)==Some(*bytes))
     && [LIST,BUTTON,TEXT_WIDGET,GROUP,FOCUSABLE].iter().all(|rva|{
-        (0..4).all(|i|ptr(base+*rva,i*8).map_or(false,|v|image_addr(base,v)&&executable(v)))
+        (0..4).all(|i|ptr(base+*rva,i*8).map_or(false,|v|{
+            #[cfg(windows)]
+            { image_addr(base,v) && executable(v) }
+            #[cfg(not(windows))]
+            { executable(v) }
+        }))
     })
 }
 unsafe fn kids(base:usize,node:usize)->Option<Vec<usize>>{
     class(base,node)?;
-    type Convert=unsafe extern "system" fn(*mut c_void)->*mut c_void;
+    type Convert=unsafe extern "win64" fn(*mut c_void)->*mut c_void;
     let convert:Convert=std::mem::transmute(base+LOOKUPS[2].0);
     let c=convert(node as *mut c_void) as usize;
     if c==0{return Some(Vec::new());}
@@ -342,8 +383,8 @@ unsafe fn locate_panel(base:usize,root:usize)->Option<usize>{
 }
 unsafe fn scan(base:usize,host:usize)->Result<Scene,&'static str>{
     if !helpers_ok(base){return Err("native helper signature changed");}
-    type Resolve=unsafe extern "system" fn(u32,*mut u32);
-    type Lookup=unsafe extern "system" fn(u32)->*mut c_void;
+    type Resolve=unsafe extern "win64" fn(u32,*mut u32);
+    type Lookup=unsafe extern "win64" fn(u32)->*mut c_void;
     let resolve:Resolve=std::mem::transmute(base+LOOKUPS[0].0);
     let lookup:Lookup=std::mem::transmute(base+LOOKUPS[1].0);
     let mut key=0;
@@ -356,6 +397,10 @@ unsafe fn scan(base:usize,host:usize)->Result<Scene,&'static str>{
     let mut buttons=Vec::new();
     for (index,node) in children.into_iter().enumerate(){
         if class(base,node)!=Some(BUTTON){continue;}
+        // Skip rows owned by PengVIn (1) or another mod (3) so their cloned Settings
+        // rows never make stock Settings lookup ambiguous. Keep title (0) and ours (2).
+        let owner = row_owner(node);
+        if owner == 1 || owner == 3 { continue; }
         let sub=walk(base,node,128,8).ok_or("button tree incomplete")?;
         let labels:Vec<u32>=sub.iter().filter_map(|&(p,c)|{
             if c==TEXT_WIDGET{word(p,0x198)}else{None}
@@ -386,7 +431,7 @@ unsafe fn scan(base:usize,host:usize)->Result<Scene,&'static str>{
         if p!=0 && class(base,p)==Some(GROUP){groups.push(p);}
     }
     if groups.len()!=1{return Err("focus group missing or ambiguous");}
-    Ok(Scene{host,panel,group:groups[0],buttons,created:clock_ms(),ui_thread:GetCurrentThreadId(),seq:SCENE_SEQ.fetch_add(1,O)+1})
+    Ok(Scene{host,panel,group:groups[0],buttons,created:clock_ms(),ui_thread:current_thread_id(),seq:SCENE_SEQ.fetch_add(1,O)+1})
 }
 unsafe fn inspect_page(host:usize){
     let base=BASE.load(O);
@@ -423,7 +468,7 @@ unsafe fn pick(base:usize,scene:&Scene)->Option<(usize,(u32,u32),usize)>{
     // Copy the path before invoking the verified, non-mutating key helper.
     let mut path=[0u32;32];
     for (i,x) in path.iter_mut().take(n).enumerate(){*x=word(p,4*i)?;}
-    type Key=unsafe extern "system" fn(*const u32,usize,*mut u32);
+    type Key=unsafe extern "win64" fn(*const u32,usize,*mut u32);
     let key_fn:Key=std::mem::transmute(base+LOOKUPS[3].0);
     let mut k=[0u32;2];
     key_fn(path.as_ptr(),n,k.as_mut_ptr());
@@ -443,7 +488,7 @@ unsafe fn capture_exit(host:usize){
     if let Some(scene)=result{
         let observation=snapshot(BASE.load(O),&scene);
         event(format!("PAUSE06 EXIT OBS scene={} {}",scene.seq,observation));
-        let picked=if scene.ui_thread==GetCurrentThreadId(){pick(BASE.load(O),&scene)}else{None};
+        let picked=if scene.ui_thread==current_thread_id(){pick(BASE.load(O),&scene)}else{None};
         if let Some((kind,key,index))=picked{
             LAST_PICK.store(kind,O);
             SNAPSHOTS.fetch_add(1,O);
@@ -559,7 +604,7 @@ unsafe fn observe_launch(){
     let observed=snapshot(base,&scene);
     // First compare a passive capture of the same tree. Never invoke a native lookup
     // from a different thread; refresh only on the previously observed UI callback thread.
-    let same_thread=scene.ui_thread==GetCurrentThreadId();
+    let same_thread=scene.ui_thread==current_thread_id();
     event(format!("PAUSE06 LAUNCH OBS scene={} age_ms={} same_thread={} {}",scene.seq,clock_ms().saturating_sub(scene.created),same_thread,observed));
     if !same_thread{return;}
     event(format!("PAUSE06 LAUNCH PATH {}",path_match_diag(base,&scene)));
@@ -587,7 +632,7 @@ unsafe fn path_match_diag(base:usize,scene:&Scene)->String{
         *v=id;
     }
     if ptr(scene.group,0x78)!=Some(p)||ptr(scene.group,0x80)!=Some(n){return "path_key=changed".into();}
-    type Key=unsafe extern "system" fn(*const u32,usize,*mut u32);
+    type Key=unsafe extern "win64" fn(*const u32,usize,*mut u32);
     let calculate:Key=std::mem::transmute(base+LOOKUPS[3].0);
     let mut k=[0u32;2];
     calculate(values.as_ptr(),n,k.as_mut_ptr());
@@ -666,6 +711,7 @@ const MUTATION:[(usize,[u8;16]);6]=[
     (0x230B020,[0x56,0x57,0x55,0x53,0x48,0x83,0xEC,0x28,0x40,0x8A,0x69,0x40,0x89,0xD3,0x40,0x38]),
 ];
 
+#[cfg(windows)]
 #[link(name="meritline_pause_minhook",kind="static")]
 extern "system" {
     fn MH_Initialize()->i32;
@@ -674,8 +720,8 @@ extern "system" {
     fn MH_DisableHook(target:*mut c_void)->i32;
     fn MH_RemoveHook(target:*mut c_void)->i32;
 }
-unsafe extern "system" fn text_lookup(ctx:*mut c_void,hash:u32,flag:u32)->*const c_char{
-    let f:unsafe extern "system" fn(*mut c_void,u32,u32)->*const c_char=
+unsafe extern "win64" fn text_lookup(ctx:*mut c_void,hash:u32,flag:u32)->*const c_char{
+    let f:unsafe extern "win64" fn(*mut c_void,u32,u32)->*const c_char=
         std::mem::transmute(ORIGINAL_TEXT.load(O));
     if hash==ACH_LABEL{
         let profile=crate::locale::active();
@@ -706,6 +752,7 @@ unsafe extern "system" fn r47f_lookup(ctx:*mut c_void,hash:u32,flag:u32)->*const
     let f:unsafe extern "system" fn(*mut c_void,u32,u32)->*const c_char=std::mem::transmute(ORIGINAL_TEXT.load(O));
     f(ctx,hash,flag)
 }
+#[cfg(windows)]
 unsafe fn r47f_install(base:usize)->bool{
     let Ok(_guard)=R47F_LOCK.lock() else{return false;};
     let site=base+0x375D280;
@@ -737,20 +784,38 @@ unsafe fn r47f_install(base:usize)->bool{
 include!("mar/resolver.rs");
 
 unsafe fn install_text_hook(base:usize)->bool{
-    if read::<12>(base+0x375D280)!=Some(TEXT){return false;}
-    let target=(base+0x375D280) as *mut c_void;
-    let status=MH_Initialize(); if status!=0 && status!=1{return false;}
-    let mut original=std::ptr::null_mut();
-    if MH_CreateHook(target,text_lookup as *const () as *mut c_void,&mut original)!=0 || original.is_null(){return false;}
-    ORIGINAL_TEXT.store(original as usize,O);
-    if MH_EnableHook(target)!=0{let _=MH_RemoveHook(target);return false;}
-    true
+    #[cfg(windows)]
+    {
+        if read::<12>(base+0x375D280)!=Some(TEXT){return false;}
+        let target=(base+0x375D280) as *mut c_void;
+        let status=MH_Initialize(); if status!=0 && status!=1{return false;}
+        let mut original=std::ptr::null_mut();
+        if MH_CreateHook(target,text_lookup as *const () as *mut c_void,&mut original)!=0 || original.is_null(){return false;}
+        ORIGINAL_TEXT.store(original as usize,O);
+        if MH_EnableHook(target)!=0{let _=MH_RemoveHook(target);return false;}
+        return true;
+    }
+    #[cfg(not(windows))]
+    {
+        let orig = super::platform_install_text_hook(base+0x375D280, text_lookup as *const () as usize);
+        if orig == 0 { return false; }
+        ORIGINAL_TEXT.store(orig, O);
+        return true;
+    }
 }
 unsafe fn remove_text_hook(base:usize){
-    let target=(base+0x375D280) as *mut c_void;
-    // Leave the trampoline allocated until process exit; an in-flight callback
-    // may still need it after the entry detour is disabled.
-    let _=MH_DisableHook(target);
+    #[cfg(windows)]
+    {
+        let target=(base+0x375D280) as *mut c_void;
+        // Leave the trampoline allocated until process exit; an in-flight callback
+        // may still need it after the entry detour is disabled.
+        let _=MH_DisableHook(target);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = base;
+        super::platform_remove_text_hook();
+    }
 }
 unsafe fn mutation_helpers_ok(base:usize)->bool{
     MUTATION.iter().all(|(rva,bytes)| executable(base+*rva)&&read::<16>(base+*rva)==Some(*bytes))
@@ -800,7 +865,7 @@ unsafe fn object_inventory(base:usize,root:usize)->Result<ObjectTree,String>{
             _=>{return Err(format!("unaudited widget class {kind:#x}"));}
         }
         // The native down-cast is called only on the verified UI thread.
-        type Container=unsafe extern "system" fn(*mut c_void)->*mut c_void;
+        type Container=unsafe extern "win64" fn(*mut c_void)->*mut c_void;
         let convert:Container=std::mem::transmute(base+LOOKUPS[2].0);
         let c=convert(node as *mut c_void) as usize;
         if c!=0{
@@ -856,16 +921,30 @@ unsafe fn object_inventory(base:usize,root:usize)->Result<ObjectTree,String>{
 fn replace_word(address:usize,old:usize,new:usize)->bool{
     if ptr(address,0)!=Some(old){return false;}
     let bytes=(new as u64).to_le_bytes();
-    let mut written=0usize;
-    let ok=unsafe{WriteProcessMemory(GetCurrentProcess(),address as *mut c_void,bytes.as_ptr().cast(),8,&mut written)};
-    ok!=0&&written==8&&ptr(address,0)==Some(new)
+    #[cfg(windows)]
+    {
+        let mut written=0usize;
+        let ok=unsafe{WriteProcessMemory(GetCurrentProcess(),address as *mut c_void,bytes.as_ptr().cast(),8,&mut written)};
+        return ok!=0&&written==8&&ptr(address,0)==Some(new);
+    }
+    #[cfg(not(windows))]
+    {
+        return super::platform_write(address, &bytes) && ptr(address,0)==Some(new);
+    }
 }
 fn replace_u32(address:usize,old:u32,new:u32)->bool{
     if word(address,0)!=Some(old){return false;}
     let bytes=new.to_le_bytes();
-    let mut written=0usize;
-    let ok=unsafe{WriteProcessMemory(GetCurrentProcess(),address as *mut c_void,bytes.as_ptr().cast(),4,&mut written)};
-    ok!=0&&written==4&&word(address,0)==Some(new)
+    #[cfg(windows)]
+    {
+        let mut written=0usize;
+        let ok=unsafe{WriteProcessMemory(GetCurrentProcess(),address as *mut c_void,bytes.as_ptr().cast(),4,&mut written)};
+        return ok!=0&&written==4&&word(address,0)==Some(new);
+    }
+    #[cfg(not(windows))]
+    {
+        return super::platform_write(address, &bytes) && word(address,0)==Some(new);
+    }
 }
 fn validate_and_separate(base:usize,stock:&ObjectTree,copy:&ObjectTree)->Result<usize,String>{
     use AliasPolicy::*;
@@ -923,6 +1002,7 @@ const ICON_NODE_ID:u32=0x4C950F98;
 const ICON_BANK:usize=0xF12C8D5E71C5119B;
 const ICON_SETTINGS:u32=0xEEEF2841;
 const ICON_MAP:u32=0x54853F96;
+const ICON_MAP_FOCUS:u32=0xFB7201DB;
 const ICON_BY_LABEL:[(u32,u32);6]=[
     (0x8860E613,ICON_MAP),(0xA08ABCF1,0x49F450F8),
     (0x487E79D9,0xFC40FF6E),(0x0D50921B,0xBC3F3895),
@@ -953,13 +1033,22 @@ fn icon_from_tree(nodes:&[(usize,usize)])->Option<usize>{
     Some(node)
 }
 unsafe fn verified_stock_icons(base:usize,scene:&Scene)->bool{
-    if scene.buttons.len()<ICON_BY_LABEL.len() || scene.buttons.len()>64{
+    // Under a host that owns extra rows (e.g. PengVIn) some stock labels may be absent
+    // from the visible scene; only Settings is mandatory there.
+    let min_rows=if cfg!(windows){ICON_BY_LABEL.len()}else{2};
+    if scene.buttons.len()<min_rows || scene.buttons.len()>64{
         event(format!("PAUSE06 R10 R2 ICON STOCK rows={} outside supported bounds",scene.buttons.len()));
         return false;
     }
     for (label,expected) in ICON_BY_LABEL{
         let mut found=scene.buttons.iter().filter(|b|b.label==label);
-        let Some(row)=found.next() else{event(format!("PAUSE06 R10 R2 ICON STOCK missing label={label:08x}"));return false;};
+        let Some(row)=found.next() else{
+            if cfg!(not(windows)) && label!=SETTINGS_LABEL{
+                event(format!("PAUSE06 R10 R2 ICON STOCK label={label:08x} absent (host-owned); skipped"));
+                continue;
+            }
+            event(format!("PAUSE06 R10 R2 ICON STOCK missing label={label:08x}"));return false;
+        };
         if found.next().is_some()||!row_is_live(base,scene,row){return false;}
         let Some(tree)=walk(base,row.node,64,8) else{return false;};
         let Some(icon)=icon_from_tree(&tree) else{return false;};
@@ -999,10 +1088,12 @@ unsafe fn prepare_native_icon(base:usize,scene:&Scene,nodes:&[(usize,usize)],sto
         event(format!("PAUSE06 R10 R2 ICON SKIP stage={stage} detached property={property:?} active={active:?} bank={bank:?}"));
         return Ok(false);
     }
-    native_trophy::ensure(base,scene.ui_thread);
+    // Native textures need the Windows graphics owner; under PengVIn they are
+    // unavailable, so only the stock-icon fallback below applies there.
+    if cfg!(windows){native_trophy::ensure(base,scene.ui_thread);}
     // Bind the independently registered bank only on the detached clone.
     // The bank and texture key are paired properties, not active cache fields.
-    if native_bank::ensure(base,scene.ui_thread){
+    if cfg!(windows) && native_bank::ensure(base,scene.ui_thread){
         if !replace_word(p+0x188,ICON_BANK,native_bank::BANK){
             return Err("R35 detached bank property write failed".into());
         }
@@ -1025,7 +1116,17 @@ unsafe fn prepare_native_icon(base:usize,scene:&Scene,nodes:&[(usize,usize)],sto
         return Err("R10 R2 could not write detached icon property".into());
     }
     event(format!("PAUSE06 R10 R2 ICON PROPERTY stage={stage} old={ICON_SETTINGS:08x} new={ICON_MAP:08x} detached={p:#x}; native Map proof"));
+    fallback_focus_sprite(nodes);
     Ok(true)
+}
+// Stock-icon fallback: give the selected-state sprite the same stand-in as the
+// normal one so the row never shows the Settings gear. Detached clone only.
+fn fallback_focus_sprite(nodes:&[(usize,usize)]){
+    if cfg!(windows){return;}
+    if let Some(f)=sprite_by_asset(nodes,ICON_BANK,ICON_SETTINGS_FOCUS){
+        let ok=replace_u32(f+0x190,ICON_SETTINGS_FOCUS,ICON_MAP_FOCUS);
+        event(format!("PAUSE06 R10 R2 ICON FOCUS FALLBACK node={f:#x} new={ICON_MAP_FOCUS:08x} ok={ok}"));
+    }
 }
 // The native selected row uses a second sprite candidate. Confirm that path
 // with the six known stock focus keys before modifying any detached widget.
@@ -1061,7 +1162,7 @@ unsafe fn prepare_native_focus(base:usize,scene:&Scene,nodes:&[(usize,usize)],st
         event(format!("PAUSE06 R35 FOCUS SKIP stage={stage} custom normal bank unavailable"));
         return Ok(false);
     }
-    if !icon_property_layout_ok(base)||GetCurrentThreadId()!=scene.ui_thread||scene.buttons.len()<ICON_FOCUS_BY_LABEL.len()||scene.buttons.len()>64{
+    if !icon_property_layout_ok(base)||current_thread_id()!=scene.ui_thread||scene.buttons.len()<ICON_FOCUS_BY_LABEL.len()||scene.buttons.len()>64{
         event(format!("PAUSE06 R35 FOCUS SKIP stage={stage} property or scene guard"));
         return Ok(false);
     }
@@ -1211,9 +1312,9 @@ unsafe fn add_entry(base:usize,scene:&Scene)->Result<(),String>{
     let registry=ptr(base+CLONE_REGISTRY,0).ok_or("clone registry unreadable")?;
     if registry==0||ptr(registry,0).is_none(){return Err("clone registry not ready".into());}
 
-    type Descriptor=unsafe extern "system" fn(*mut c_void)->*mut c_void;
-    type Clone=unsafe extern "system" fn(*mut c_void,*mut c_void,*mut *mut c_void,*mut c_void)->u8;
-    type Init=unsafe extern "system" fn(*mut c_void);
+    type Descriptor=unsafe extern "win64" fn(*mut c_void)->*mut c_void;
+    type Clone=unsafe extern "win64" fn(*mut c_void,*mut c_void,*mut *mut c_void,*mut c_void)->u8;
+    type Init=unsafe extern "win64" fn(*mut c_void);
     let descriptor:Descriptor=std::mem::transmute(base+0x67EE90);
     let clone_fn:Clone=std::mem::transmute(base+MUTATION[0].0);
     let init:Init=std::mem::transmute(base+MUTATION[1].0);
@@ -1257,6 +1358,7 @@ unsafe fn add_entry(base:usize,scene:&Scene)->Result<(),String>{
     if focus_changed && sprite_by_asset(&rebuilt.nodes,native_bank::BANK,private_icons::FOCUS).is_none(){
         event("PAUSE06 R35 FOCUS SKIP initialization replaced selected property".into());
     }
+    fallback_focus_sprite(&rebuilt.nodes);
     sprite_inventory("DETACHED_FINAL",&rebuilt.nodes);
     let texts:Vec<usize>=clone_tree.nodes.iter().filter_map(|&(p,k)|(k==TEXT_WIDGET&&word(p,0x198)==Some(SETTINGS_LABEL)).then_some(p)).collect();
     if texts.len()!=1{return Err("clone label widget ambiguous".into());}
@@ -1264,10 +1366,10 @@ unsafe fn add_entry(base:usize,scene:&Scene)->Result<(),String>{
     if ptr(text,0x190)!=Some(0){return Err("clone has private literal text buffer; not overwritten".into());}
     if !replace_u32(text+0x198,SETTINGS_LABEL,ACH_LABEL){return Err("clone label write failed".into());}
 
-    type Assign=unsafe extern "system" fn(*mut c_void,*mut c_void,u32);
-    type Insert=unsafe extern "system" fn(*mut c_void,*mut c_void,i32)->u8;
-    type Refresh=unsafe extern "system" fn(*mut c_void)->u8;
-    type SetFocus=unsafe extern "system" fn(*mut c_void,u8)->u8;
+    type Assign=unsafe extern "win64" fn(*mut c_void,*mut c_void,u32);
+    type Insert=unsafe extern "win64" fn(*mut c_void,*mut c_void,i32)->u8;
+    type Refresh=unsafe extern "win64" fn(*mut c_void)->u8;
+    type SetFocus=unsafe extern "win64" fn(*mut c_void,u8)->u8;
     let assign:Assign=std::mem::transmute(base+MUTATION[2].0);
     let insert:Insert=std::mem::transmute(base+MUTATION[3].0);
     let refresh:Refresh=std::mem::transmute(base+MUTATION[4].0);
@@ -1295,6 +1397,7 @@ unsafe fn add_entry(base:usize,scene:&Scene)->Result<(),String>{
         return Err("generated clone id is not unique".into());
     }
     if insert(scene.panel as *mut c_void,clone,slot as i32)==0{return Err("native child insertion returned failure".into());}
+    let _ = claim_row(c);
     let actual=word(scene.panel,0x16C);
     let mut expected=before.clone();
     expected.insert(slot,c);

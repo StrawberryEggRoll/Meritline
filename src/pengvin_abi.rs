@@ -508,9 +508,10 @@ pub struct DetourDesc {
 #[derive(Clone, Copy)]
 pub struct DetoursApi {
     pub ctx: usize,
-    pub install: unsafe extern "C" fn(ctx: usize, desc: *const DetourDesc) -> u32,
-    pub remove: unsafe extern "C" fn(ctx: usize, target: usize) -> u32,
-    pub set_enabled: unsafe extern "C" fn(ctx: usize, target: usize, enabled: bool) -> u32,
+    pub install:
+        unsafe extern "C" fn(ctx: usize, desc: *const DetourDesc, out_handle: *mut u64) -> u32,
+    pub remove: unsafe extern "C" fn(ctx: usize, handle: u64) -> u32,
+    pub set_enabled: unsafe extern "C" fn(ctx: usize, handle: u64, enabled: bool) -> u32,
     pub set_target_enabled: unsafe extern "C" fn(ctx: usize, target: usize, enabled: bool) -> u32,
 }
 

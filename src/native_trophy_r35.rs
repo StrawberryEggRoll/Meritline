@@ -119,7 +119,7 @@ include!("mar/capabilities.rs");
 // R28D caller 0x2258D49 and 0x1B78B6F: 10 arguments.
 // Placement is a native 37-byte initial-data record, zero-padded to 48.
 // Passing existing=0 causes a new native allocation, not a stock modification.
-type CreateTexture=unsafe extern "system" fn(
+type CreateTexture=unsafe extern "win64" fn(
     u64, *const Desc, u32, u32, *const Placement, u32, u8, *const Clear, usize, usize
 )->usize;
 
@@ -158,7 +158,7 @@ unsafe fn create(base: usize, pixels: &'static Pixels, name: &str, stock: &Stock
 
 pub(super) unsafe fn ensure(base: usize, ui_thread: u32) {
     if ATTEMPTED.load(O) { return; }
-    if GetCurrentThreadId() != ui_thread { mar_report("pending", "UI callback thread"); skip("UI callback thread"); return; }
+    if super::current_thread_id() != ui_thread { mar_report("pending", "UI callback thread"); skip("UI callback thread"); return; }
     if super::index_r28b(base).is_none() { mar_report("pending", "private index"); skip("private index"); return; }
     if !images().iter().any(|m|m.name=="clancy.exe") { bridge_audit(base); }
     match guards(base) {

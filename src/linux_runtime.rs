@@ -18,8 +18,9 @@ use crate::draw::dashboard::{
 use crate::icons;
 use crate::locale;
 use crate::pengvin_abi::{
-    gameinput_to_xinput, ActionDesc, HostApi, KeyChord, ModCallbacks, Overlay, Pad, PadChord,
-    PadVendor, Utf8, ABI_VERSION, BLOCK_ALL_PAD, BLOCK_KEYBOARD, BLOCK_MOUSE, PAD_EXTRA_GUIDE,
+    gameinput_to_xinput, ActionDesc, CodePatch, DetourDesc, HostApi, KeyChord, ModCallbacks,
+    Overlay, Pad, PadChord, PadVendor, Utf8, ABI_VERSION, BLOCK_ALL_PAD, BLOCK_KEYBOARD,
+    BLOCK_MOUSE, CODE_OK, HOOK_OK, PAD_EXTRA_GUIDE,
 };
 use crate::profile_language;
 use crate::settings::{self, new_text, tr, PadCapture, PadResult, Preferences};
@@ -95,6 +96,125 @@ fn host_read_bytes(address: usize, out: &mut [u8]) -> bool {
     HOST.get()
         .is_some_and(|h| h.memory.read_bytes(address, out))
 }
+
+static TEXT_DETOUR_HANDLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[derive(Clone)]
+pub(crate) struct Image {
+    pub name: String,
+    pub base: usize,
+    pub size: usize,
+}
+
+pub(crate) fn images() -> Vec<Image> {
+    let Some(h) = HOST.get() else {
+        return Vec::new();
+    };
+    vec![Image {
+        name: "title".into(),
+        base: h.title_base,
+        size: h.title_image_size as usize,
+    }]
+}
+
+pub(crate) fn executable(address: usize) -> bool {
+    HOST.get()
+        .is_some_and(|h| h.memory.is_readable_range(address, 1))
+}
+
+pub(crate) fn read_slot(address: usize) -> Option<usize> {
+    let mut buf = [0u8; 8];
+    platform_read(address, &mut buf).then(|| usize::from_le_bytes(buf))
+}
+
+pub(crate) fn patch_if(address: usize, expected: usize, replacement: usize) -> bool {
+    let Some(h) = HOST.get() else {
+        return false;
+    };
+    if !h.has_v16() {
+        return false;
+    }
+    let exp = expected.to_le_bytes();
+    let new = replacement.to_le_bytes();
+    let patch = CodePatch {
+        size: std::mem::size_of::<CodePatch>() as u32,
+        len: 8,
+        addr: address,
+        expected: exp.as_ptr(),
+        bytes: new.as_ptr(),
+        out_previous: std::ptr::null_mut(),
+    };
+    unsafe { (h.code.patch_paused)(h.code.ctx, &patch, 1, 8) == CODE_OK }
+}
+
+pub(crate) fn platform_read(address: usize, out: &mut [u8]) -> bool {
+    HOST.get()
+        .is_some_and(|h| h.memory.read_bytes(address, out))
+}
+
+pub(crate) fn platform_write(address: usize, bytes: &[u8]) -> bool {
+    HOST.get()
+        .is_some_and(|h| h.memory.write_bytes(address, bytes))
+}
+
+pub(crate) fn platform_tid() -> u32 {
+    HOST.get().map_or(0, |h| (h.memory.win32_tid)())
+}
+
+pub(crate) fn platform_claim_row(row: usize) -> bool {
+    HOST.get()
+        .filter(|h| h.has_pause_menu())
+        .is_some_and(|h| h.pause_menu.claim_row(row))
+}
+
+pub(crate) fn platform_row_owner(row: usize) -> u32 {
+    HOST.get()
+        .filter(|h| h.has_pause_menu())
+        .map_or(0, |h| h.pause_menu.row_owner(row))
+}
+
+pub(crate) fn platform_install_text_hook(target: usize, detour: usize) -> usize {
+    let Some(h) = HOST.get() else {
+        return 0;
+    };
+    if !h.has_v16() {
+        return 0;
+    }
+    let mut orig = 0usize;
+    let mut handle = 0u64;
+    let desc = DetourDesc {
+        size: std::mem::size_of::<DetourDesc>() as u32,
+        flags: 0,
+        target,
+        expected: std::ptr::null(),
+        expected_len: 0,
+        detour,
+        out_original: &mut orig,
+    };
+    let rc = unsafe { (h.detours.install)(h.detours.ctx, &desc, &mut handle) };
+    if rc != HOOK_OK || orig == 0 {
+        log(&format!("PAUSE06 detours.install({target:#x}) failed rc={rc}"));
+        return 0;
+    }
+    TEXT_DETOUR_HANDLE.store(handle, Ordering::Release);
+    orig
+}
+
+pub(crate) fn platform_remove_text_hook() {
+    let handle = TEXT_DETOUR_HANDLE.swap(0, Ordering::AcqRel);
+    if handle != 0 {
+        if let Some(h) = HOST.get() {
+            if h.has_v16() {
+                unsafe {
+                    let _ = (h.detours.remove)(h.detours.ctx, handle);
+                }
+            }
+        }
+    }
+}
+
+#[path = "pause_lifecycle.rs"]
+pub(crate) mod pause_lifecycle;
 
 fn on_body(b: &[u8]) {
     if b.len() > 64 * 1024 || !b.windows(14).any(|w| w == b"progressUpdate") {
@@ -322,6 +442,10 @@ struct AppState {
     release_deadline: Option<Instant>,
     prev_pads: HashMap<u32, u16>,
     prev_guides: HashMap<u32, bool>,
+    confirm_pad_hold: HashMap<u32, bool>,
+    confirm_key_hold: bool,
+    confirm_mouse_hold: bool,
+    mouse_left_prev: bool,
     chord_guard: HashMap<u32, u16>,
     held_vks: [bool; 256],
     prev_keys: [bool; 18],
@@ -390,6 +514,10 @@ impl AppState {
             release_deadline: None,
             prev_pads: HashMap::new(),
             prev_guides: HashMap::new(),
+            confirm_pad_hold: HashMap::new(),
+            confirm_key_hold: false,
+            confirm_mouse_hold: false,
+            mouse_left_prev: false,
             chord_guard: HashMap::new(),
             held_vks: [false; 256],
             prev_keys: [false; 18],
@@ -505,6 +633,37 @@ impl AppState {
             self.hub.leave();
             self.list_open = !self.list_open;
             self.settings_open = false;
+        }
+
+        // Poll ABI v1.6 pad_extras across slots in tick() as well as on_gamepad_cb,
+        // in case a Guide-only press does not trigger a pad_state button callback.
+        if h.has_input_more() {
+            for slot in 0..4u32 {
+                let extras = h.input_more.pad_extras(slot);
+                let guide_down = extras & PAD_EXTRA_GUIDE != 0;
+                let prev_guide = self.prev_guides.insert(slot, guide_down).unwrap_or(false);
+                if guide_down && !prev_guide {
+                    log(&format!("pad_extras: slot={slot} extras={extras:#x} (guide pressed)"));
+                    if self.release_deadline.is_none() {
+                        self.controller_hint = true;
+                        self.hub_open = false;
+                        self.hub.leave();
+                        self.list_open = !self.list_open;
+                        self.settings_open = false;
+                    }
+                }
+            }
+        }
+
+        // Consume pause-menu entry launch request (when verified confirm input fired).
+        if focused && !self.list_open && pause_lifecycle::take_hub_request() {
+            self.list_open = true;
+            self.hub_open = true;
+            self.settings_open = false;
+            self.controller_hint = true;
+        }
+        if !focused || self.list_open {
+            pause_lifecycle::discard_hub_request();
         }
 
         // Manage focus & input blocking
@@ -768,8 +927,10 @@ impl AppState {
                 Outcome::None
             };
             if result == Outcome::Back {
+                // Back from the Hub leaves the overlay entirely (no intermediate sidebar).
                 self.hub_open = false;
                 self.hub.leave();
+                self.list_open = false;
             }
         } else if self.list_open && self.settings_open {
             let back = pressed(17) || pressed(16);
@@ -880,19 +1041,31 @@ impl AppState {
         };
         settings::set_device(dev);
 
-        // ABI v1.6: Xbox Guide / PS / Home button via input_more.pad_extras.
-        let guide_down = HOST
-            .get()
-            .filter(|h| h.has_input_more())
-            .is_some_and(|h| h.input_more.pad_extras(slot) & PAD_EXTRA_GUIDE != 0);
-        let prev_guide = self.prev_guides.insert(slot, guide_down).unwrap_or(false);
-        let guide_pressed = guide_down && !prev_guide;
-
         let cur = gameinput_to_xinput(pad.buttons);
         let prev = self.prev_pads.get(&slot).copied().unwrap_or(0);
         let pad_down = |mask: u16| mask != 0 && (cur & mask == mask) && (prev & mask != mask);
-        if guide_down || (cur & !prev & settings::DIGITAL != 0) {
+        if cur & !prev & settings::DIGITAL != 0 {
             self.controller_hint = true;
+        }
+
+        // Capture a confirm (A) on the verified Achievements pause-menu row, and keep
+        // consuming it until release so the title never sees a delayed press edge.
+        let a_held = cur & 0x1000 != 0;
+        if !a_held {
+            self.confirm_pad_hold.remove(&slot);
+        }
+        if a_held && self.confirm_pad_hold.contains_key(&slot) {
+            self.prev_pads.insert(slot, cur);
+            return crate::pengvin_abi::PAD_A;
+        }
+        if !self.list_open
+            && self.release_deadline.is_none()
+            && pad_down(0x1000)
+            && pause_lifecycle::confirm_native_input(1, "pengvin_pad_a", true)
+        {
+            self.confirm_pad_hold.insert(slot, true);
+            self.prev_pads.insert(slot, cur);
+            return crate::pengvin_abi::PAD_A;
         }
 
         let mut chord_busy = false;
@@ -905,7 +1078,7 @@ impl AppState {
         }
 
         let pad_binding = settings::effective_controller(self.prefs.controller, false);
-        let controller_pressed = guide_pressed || pad_down(pad_binding);
+        let controller_pressed = pad_down(pad_binding);
         let settings_pad_pressed = !chord_busy && pad_down(self.prefs.settings_pad);
         let ach_pad_pressed = !chord_busy && pad_down(self.prefs.achievements_pad);
 
@@ -1021,8 +1194,10 @@ impl AppState {
                 Outcome::None
             };
             if result == Outcome::Back {
+                // Back from the Hub leaves the overlay entirely (no intermediate sidebar).
                 self.hub_open = false;
                 self.hub.leave();
+                self.list_open = false;
             }
         } else if self.list_open && self.settings_open {
             if pad_down(0x2000) {
@@ -1113,7 +1288,23 @@ impl AppState {
     }
 
     fn on_mouse(&mut self, buttons: u8, _dx: i32, _dy: i32, wheel: i32) -> bool {
+        let left = buttons & 1 != 0;
+        let left_edge = left && !self.mouse_left_prev;
+        self.mouse_left_prev = left;
+        if !left {
+            self.confirm_mouse_hold = false;
+        }
         if !self.list_open {
+            if left && self.confirm_mouse_hold {
+                return true;
+            }
+            if left_edge
+                && self.release_deadline.is_none()
+                && pause_lifecycle::confirm_native_input(4, "pengvin_mouse", true)
+            {
+                self.confirm_mouse_hold = true;
+                return true;
+            }
             return false;
         }
         if buttons != 0 || wheel != 0 {
@@ -1142,6 +1333,7 @@ impl AppState {
                             if self.hub.click(hx, hy, &self.progress, ps, true) == Outcome::Back {
                                 self.hub_open = false;
                                 self.hub.leave();
+                                self.list_open = false;
                             }
                         }
                     } else {
@@ -2148,6 +2340,21 @@ unsafe extern "C" fn on_key_cb(
     };
     g.held_vks[vk as usize] = down;
 
+    // Capture Enter on the verified Achievements pause-menu row, held until release.
+    if vk == 0x0D {
+        if !down {
+            g.confirm_key_hold = false;
+        } else if g.confirm_key_hold {
+            return true;
+        } else if !g.list_open
+            && g.release_deadline.is_none()
+            && pause_lifecycle::confirm_native_input(3, "pengvin_enter", true)
+        {
+            g.confirm_key_hold = true;
+            return true;
+        }
+    }
+
     // Layout-aware text typing for the Hub search bar via ABI v1.6 KeyboardApi.
     if down && g.list_open && g.hub_open && g.hub.editing {
         let ps = g.prefs.effective_interface() == 3;
@@ -2266,9 +2473,25 @@ pub unsafe extern "C" fn pengvin_mod_entry(
         return false;
     }
     let host = &*host;
-    if host.abi_version != ABI_VERSION || (host.size as usize) < std::mem::size_of::<HostApi>() {
+    if host.abi_version != ABI_VERSION || (host.size as usize) < 704 {
+        let msg = format!(
+            "[meritline] unsupported host ABI: version={} size={} (need version={} size>=704)",
+            host.abi_version, host.size, ABI_VERSION
+        );
+        host.log_info(&msg);
         return false;
     }
+
+    let host_raw = host;
+    let mut host_uninit = std::mem::MaybeUninit::<HostApi>::zeroed();
+    let copy_len = (host_raw.size as usize).min(std::mem::size_of::<HostApi>());
+    std::ptr::copy_nonoverlapping(
+        host_raw as *const HostApi as *const u8,
+        host_uninit.as_mut_ptr() as *mut u8,
+        copy_len,
+    );
+    let host_copy = host_uninit.assume_init();
+    let host = &host_copy;
 
     let data_dir_str = host.data_dir.as_str();
     if !data_dir_str.is_empty() {
@@ -2287,7 +2510,7 @@ pub unsafe extern "C" fn pengvin_mod_entry(
             .ok();
     }
 
-    let _ = HOST.set(*host);
+    let _ = HOST.set(host_copy);
     crate::draw::dashboard::native_playtime::set_host(
         host.title_base,
         host.title_image_size,
@@ -2350,6 +2573,9 @@ pub unsafe extern "C" fn pengvin_mod_entry(
     let _ = std::thread::Builder::new()
         .name("meritline-hooks".into())
         .spawn(move || install_hooks_worker(h_hooks));
+    let _ = std::thread::Builder::new()
+        .name("meritline-pause".into())
+        .spawn(|| unsafe { pause_lifecycle::run() });
 
     let cb = &mut *callbacks;
     cb.tick = Some(on_tick_cb);
@@ -2360,9 +2586,10 @@ pub unsafe extern "C" fn pengvin_mod_entry(
     cb.shutdown = Some(on_shutdown_cb);
 
     log(&format!(
-        "pengvin_mod_entry initialized (ABI v{}.{}, data_dir={})",
+        "pengvin_mod_entry initialized (ABI v{}, host_size={}, expected_v16={}, data_dir={})",
         host.abi_version,
-        6,
+        host.size,
+        std::mem::size_of::<HostApi>(),
         dir.display()
     ));
     true
@@ -2439,6 +2666,7 @@ mod tests {
     #[test]
     fn passive_mouse_motion_does_not_clear_controller_hint() {
         let mut app = test_app();
+        app.prefs.controller = 0x8040; // explicit test binding (default is disabled / Guide + pause menu)
         let open_chord = Pad {
             buttons: crate::pengvin_abi::PAD_LEFT_STICK | crate::pengvin_abi::PAD_Y,
             ..Pad::default()

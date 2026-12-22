@@ -32,10 +32,15 @@ unsafe fn guards(base: usize) -> Result<(), &'static str> {
 
 
 // R49B: read-only complete unwind-covered function evidence; never grants authorization.
+#[cfg(windows)]
 #[link(name="ntdll")]
 extern "system" {
     #[link_name="RtlLookupFunctionEntry"]
     fn mar_r49b_lookup(pc: u64, image_base: *mut u64, history: *mut core::ffi::c_void) -> *const u32;
+}
+#[cfg(not(windows))]
+unsafe fn mar_r49b_lookup(_pc: u64, _image_base: *mut u64, _history: *mut core::ffi::c_void) -> *const u32 {
+    core::ptr::null()
 }
 
 
