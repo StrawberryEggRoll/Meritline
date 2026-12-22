@@ -98,7 +98,7 @@ impl Clip {
         let (style,grade)=variant.split_once('-')?;
         let (style_id,width,height)=match style{"xbox"=>(2,672,294),"ps4"=>(3,554,100),"ps5"=>(4,680,136),_=>return None};
         let (title,score,description)=if preview{(crate::settings::new_text("Test notification","Testar notificação").to_owned(),if grade=="rare"{50}else{10},crate::settings::new_text("Notification preview","Prévia da notificação").to_owned())}else{if id>=crate::data::LIST.len(){return None;}let(t,s,d)=crate::locale::entry(id);(t,s,d.to_string())};
-        let lang=crate::settings::new_text("en","pt-BR");
+        let lang=if crate::locale::active()==crate::locale::Locale::Fr{"fr"}else{crate::settings::new_text("en","pt-BR")};
         let request_id=service.next.fetch_add(1,Ordering::Relaxed);
         let script=format!("window.meritlineHostPlay({{style:{},variant:{},grade:{},title:{},description:{},score:{},duration:{},language:{},corner:{},requestId:{}}})",json(style),json(grade),json(grade),json(&title),json(&description),score,hold.clamp(3.0,15.0),json(lang),json(corner_name(corner)),json(&request_id.to_string()));
         let pos=Self::position(style_id,width,height,area,corner,client)?;

@@ -1052,7 +1052,8 @@ pub fn render(hub:&Hub,p:&Progress,icons:&[Option<Icon>],ps:bool,g:Geometry,_can
         }else{
             a.art(icons,id,LEFT+4.,y+15.,48.,earned);a.text(&n,LEFT+66.,y+13.,if ps{825.}else{900.},22.,15.,row_fg,true,0);a.text(&d,LEFT+66.,y+37.,if ps{825.}else{900.},22.,13.,row_muted,false,0);
         }
-        let status=if earned{if ps{tr("Unlocked","Desbloqueado")}else{tr("Unlocked","Desbloqueada")}}else if ps{tr("Locked","Bloqueado")}else{tr("Locked","Bloqueada")};
+        // The catalog holds the plural used by the tabs; French needs the singular for one achievement.
+        let status=if crate::locale::ui()==crate::locale::Locale::Fr{if earned{"Déverrouillé"}else{"Verrouillé"}}else if earned{if ps{tr("Unlocked","Desbloqueado")}else{tr("Unlocked","Desbloqueada")}}else if ps{tr("Locked","Bloqueado")}else{tr("Locked","Bloqueada")};
         let status_x=if ps{1048.}else{1094.};let status_col=if earned{a.p.accent_text}else{row_muted};
         let has_detail=earned||(id<LIST.len()&&p.items[id].pct>0);let cy=y+if has_detail{29.0}else{39.0};
         a.glyph(if earned{CHECK}else{LOCK},status_x,cy-7.5,15.,status_col,0);a.text(status,status_x+22.,cy-12.5,109.,25.,if g.native{14.}else{12.},status_col,false,0);

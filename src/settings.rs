@@ -303,7 +303,7 @@ impl Preferences {
     pub fn prompt_label(self)->&'static str {match self.prompt_mode {1=>"Xbox",2=>"PS",_=>new_text("Automatic","Automático")}}
     pub fn interface_label(self)->&'static str { [new_text("Automatic","Automático"),"Meritline","Xbox","PlayStation"][self.interface_style.min(3)] }
     pub fn notification_label(self)->&'static str { [new_text("Automatic","Automático"),"Meritline","Xbox Series X|S","PlayStation 4","PlayStation 5"][self.notification_style.min(4)] }
-    pub fn preview_label(self)->&'static str {match self.effective_notification(){2=>["Normal","Rare","Mythic"][self.preview_kind.min(2)],3|4=>["Bronze","Silver","Gold","Platinum"][self.preview_kind.min(3)],_=>"Meritline"}}
+    pub fn preview_label(self)->&'static str {match self.effective_notification(){2=>[new_text("Normal","Normal"),new_text("Rare","Raro"),new_text("Mythic","Mítico")][self.preview_kind.min(2)],3|4=>[new_text("Bronze","Bronze"),new_text("Silver","Prata"),new_text("Gold","Ouro"),new_text("Platinum","Platina")][self.preview_kind.min(3)],_=>"Meritline"}}
     pub fn preview_variant(self)->Option<&'static str> {let k=self.preview_kind;match self.effective_notification(){2=>Some(["xbox-normal","xbox-rare","xbox-mythic"][k.min(2)]),3=>Some(["ps4-bronze","ps4-silver","ps4-gold","ps4-platinum"][k.min(3)]),4=>Some(["ps5-bronze","ps5-silver","ps5-gold","ps5-platinum"][k.min(3)]),_=>None}}
     pub fn position_label(self)->&'static str {if self.corner==6 {new_text("Automatic","Automático")} else {corner_name(self.notification_corner())}}
     pub fn notification_corner(self)->Corner {self.corner_for(self.effective_notification())}
