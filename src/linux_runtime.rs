@@ -20,7 +20,6 @@ use crate::pengvin_abi::{
 use crate::profile_language;
 use crate::settings::{self, tr, PadCapture, PadResult, Preferences};
 use crate::state::{self, Progress, COUNT};
-use crate::theme::{Color, Fill};
 use crate::theme_store::Themes;
 
 use std::borrow::Cow;
@@ -202,6 +201,7 @@ pub(crate) fn platform_install_text_hook(target: usize, detour: usize) -> usize 
     orig
 }
 
+#[allow(dead_code)]
 pub(crate) fn platform_remove_text_hook() {
     let handle = TEXT_DETOUR_HANDLE.swap(0, Ordering::AcqRel);
     if handle != 0 {
@@ -414,7 +414,6 @@ fn send_audio(cmd: AudioCmd) {
 struct ActiveToast {
     id: usize,
     preview: bool,
-    variant: Option<String>,
     started: Instant,
     hold: f32,
 }
@@ -428,7 +427,6 @@ struct AppState {
     icons_raw: Vec<Cow<'static, [u8]>>,
     icons_loaded: [bool; COUNT],
     empty_icons: Vec<Option<icons::Icon>>,
-    trophy_canvas: Option<u32>,
     ui_canvas: Option<(u32, i32, i32)>,
     toast_canvas: Option<(u32, i32, i32)>,
     prefs: Preferences,
@@ -504,7 +502,6 @@ impl AppState {
             icons_raw,
             icons_loaded: [false; COUNT],
             empty_icons: (0..COUNT).map(|_| None).collect(),
-            trophy_canvas: None,
             ui_canvas: None,
             toast_canvas: None,
             prefs,
@@ -774,7 +771,6 @@ impl AppState {
                 self.toast = Some(ActiveToast {
                     id,
                     preview,
-                    variant,
                     started: Instant::now(),
                     hold,
                 });
@@ -1636,32 +1632,6 @@ impl AppState {
 }
 
 // --- Native Overlay Rendering ---
-
-fn rgba_f(c: Color, alpha_mul: f32) -> [f32; 4] {
-    [
-        c.r as f32 / 255.0,
-        c.g as f32 / 255.0,
-        c.b as f32 / 255.0,
-        (c.a as f32 / 255.0) * alpha_mul,
-    ]
-}
-
-fn fill_rect(ov: &Overlay, x: f32, y: f32, w: f32, h: f32, r: f32, fill: &Fill, alpha_mul: f32) {
-    if fill.from == fill.to || r > 0.5 || !ov.has_v25() {
-        let c = fill.from;
-        ov.draw_rect(x, y, w, h, rgba_f(c, alpha_mul), r);
-    } else {
-        let tl = rgba_f(fill.from, alpha_mul);
-        let br = rgba_f(fill.to, alpha_mul);
-        let tr = [
-            (tl[0] + br[0]) * 0.5,
-            (tl[1] + br[1]) * 0.5,
-            (tl[2] + br[2]) * 0.5,
-            (tl[3] + br[3]) * 0.5,
-        ];
-        ov.draw_rect_gradient(x, y, w, h, [tl, tr, br, tr]);
-    }
-}
 
 /// Maps punctuation and symbol glyphs absent from PengVIn's HUD font atlas
 /// (printable ASCII plus `°`, `µ`, `·`, `×`, `–`) to readable supported equivalents.

@@ -4,7 +4,7 @@
 
 #![allow(dead_code)]
 
-use std::mem::{align_of, offset_of, size_of};
+use std::mem::{offset_of, size_of};
 
 pub const ABI_VERSION: u32 = 1;
 pub const ABI_MINOR: u32 = 6;
