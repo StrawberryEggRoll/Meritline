@@ -1,6 +1,7 @@
-//! Native Linux x86_64 `pengvin_mod_v2` (ABI 2.5) runtime for Meritline.
+//! Native Linux x86_64 `pengvin_mod_entry` (ABI v1.6) runtime for Meritline.
 //! Replaces Windows Win32/GDI/WebView2/XInput/WIC glue with PengVIn's
-//! `Session`, `HostExt`, `HooksExt`, `InputExt`/`InputV25`, `AudioV25`, and `Overlay`.
+//! `HostApi`, `MemoryApi`, `HooksApi`, `InputApi`/`InputMoreApi`, `AudioApi`,
+//! `KeyboardApi`, `WindowApi`, `ActionsApi`, `ConfigApi`, `SessionApi`, and `Overlay`.
 
 use crate::console_audio;
 use crate::data::LIST;
@@ -17,8 +18,8 @@ use crate::draw::dashboard::{
 use crate::icons;
 use crate::locale;
 use crate::pengvin_abi::{
-    gameinput_to_xinput, Install, Listeners, Overlay, Pad, PadVendor, Session, BLOCK_ALL_PAD,
-    BLOCK_KEYBOARD, BLOCK_MOUSE,
+    gameinput_to_xinput, ActionDesc, HostApi, KeyChord, ModCallbacks, Overlay, Pad, PadChord,
+    PadVendor, Utf8, ABI_VERSION, BLOCK_ALL_PAD, BLOCK_KEYBOARD, BLOCK_MOUSE, PAD_EXTRA_GUIDE,
 };
 use crate::profile_language;
 use crate::settings::{self, new_text, tr, PadCapture, PadResult, Preferences};
@@ -48,12 +49,13 @@ const TOAST_IN: f32 = 0.25;
 const TOAST_OUT: f32 = 0.25;
 const ICON_KEY_BASE: u64 = 0x4D45_5249_0000_0000;
 
-static SESSION: OnceLock<Session> = OnceLock::new();
+static HOST: OnceLock<HostApi> = OnceLock::new();
 static TX: OnceLock<Mutex<Sender<(u32, u32)>>> = OnceLock::new();
 static AUDIO_TX: OnceLock<Mutex<Sender<AudioCmd>>> = OnceLock::new();
 static LOG: Mutex<Option<std::fs::File>> = Mutex::new(None);
 static APP: OnceLock<Mutex<AppState>> = OnceLock::new();
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+static TOGGLE_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 static BODY_BYTES_CALLS: AtomicUsize = AtomicUsize::new(0);
 static BODY_STRING_CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -71,8 +73,8 @@ enum AudioCmd {
 }
 
 pub(crate) fn log(line: &str) {
-    if let Some(s) = SESSION.get() {
-        s.host.log(&format!("[meritline] {line}"));
+    if let Some(h) = HOST.get() {
+        h.log_info(&format!("[meritline] {line}"));
     }
     if let Ok(mut g) = LOG.lock() {
         if let Some(f) = g.as_mut() {
@@ -90,9 +92,8 @@ fn now() -> u64 {
 }
 
 fn host_read_bytes(address: usize, out: &mut [u8]) -> bool {
-    SESSION
-        .get()
-        .is_some_and(|s| s.host.read(address, out))
+    HOST.get()
+        .is_some_and(|h| h.memory.read_bytes(address, out))
 }
 
 fn on_body(b: &[u8]) {
@@ -119,10 +120,10 @@ unsafe extern "win64" fn set_body_bytes(call: *mut c_void, body: *const u8, size
     BODY_BYTES_CALLS.fetch_add(1, Ordering::Relaxed);
     if !body.is_null() && size <= 64 * 1024 {
         let len = size as usize;
-        if let Some(s) = SESSION.get() {
-            if s.host_ext.is_readable(body as usize, len) {
+        if let Some(h) = HOST.get() {
+            if h.memory.is_readable_range(body as usize, len) {
                 let mut buf = vec![0u8; len];
-                if s.host.read(body as usize, &mut buf) {
+                if h.memory.read_bytes(body as usize, &mut buf) {
                     on_body(&buf);
                 }
             }
@@ -137,8 +138,8 @@ unsafe extern "win64" fn set_body_bytes(call: *mut c_void, body: *const u8, size
 unsafe extern "win64" fn set_body_string(call: *mut c_void, body: *const c_char) -> i32 {
     BODY_STRING_CALLS.fetch_add(1, Ordering::Relaxed);
     if !body.is_null() {
-        if let Some(s) = SESSION.get() {
-            if s.host_ext.is_readable(body as usize, 1) {
+        if let Some(h) = HOST.get() {
+            if h.memory.is_readable_range(body as usize, 1) {
                 let cstr = CStr::from_ptr(body);
                 on_body(cstr.to_bytes());
             }
@@ -150,17 +151,19 @@ unsafe extern "win64" fn set_body_string(call: *mut c_void, body: *const c_char)
     f(call, body)
 }
 
-fn read_usize(s: &Session, addr: usize) -> Option<usize> {
+fn read_usize(h: &HostApi, addr: usize) -> Option<usize> {
     let mut buf = [0u8; 8];
-    s.host.read(addr, &mut buf).then(|| usize::from_le_bytes(buf))
+    h.memory
+        .read_bytes(addr, &mut buf)
+        .then(|| usize::from_le_bytes(buf))
 }
 
-fn install_hooks_worker(s: Session) {
-    let base = s.host.base;
-    let size = s.host.image_size as usize;
+fn install_hooks_worker(h: HostApi) {
+    let base = h.title_base;
+    let size = h.title_image_size as usize;
     log(&format!(
         "title image: base={base:#x} size={size} timestamp={:#x}",
-        s.host.timestamp
+        h.title_timestamp
     ));
     if size < SLOT_SET_BODY_STRING + 8 {
         log("image too small for libHttpClient IAT slots; hooks off");
@@ -175,7 +178,7 @@ fn install_hooks_worker(s: Session) {
         if SHUTTING_DOWN.load(Ordering::Acquire) {
             return;
         }
-        let (Some(a), Some(b)) = (read_usize(&s, slot), read_usize(&s, other)) else {
+        let (Some(a), Some(b)) = (read_usize(&h, slot), read_usize(&h, other)) else {
             log("unreadable libHttpClient import slots; hooks off");
             return;
         };
@@ -189,11 +192,11 @@ fn install_hooks_worker(s: Session) {
         ) {
             if base_a == base_b
                 && base_a != base
-                && s.host_ext.is_readable(a, 1)
-                && s.host_ext.is_readable(b, 1)
+                && h.memory.is_readable_range(a, 1)
+                && h.memory.is_readable_range(b, 1)
             {
                 let mut mz = [0u8; 2];
-                if s.host.read(base_a, &mut mz) && mz == [0x4d, 0x5a] {
+                if h.memory.read_bytes(base_a, &mut mz) && mz == [0x4d, 0x5a] {
                     log(&format!(
                         "libHttpClient.GDK.dll pair validated at base={base_a:#x}"
                     ));
@@ -208,74 +211,71 @@ fn install_hooks_worker(s: Session) {
         std::thread::sleep(Duration::from_millis(250));
     };
 
-    // Prefer ABI 2.5 runtime_hook detours; fall back to IAT slot patching if unavailable.
-    let tramp_a = unsafe {
-        (s.hooks_ext.runtime_hook)(
+    // Prefer ABI v1.6 install_detour; fall back to IAT slot patching if unavailable.
+    let mut tramp_a = 0usize;
+    let mut tramp_b = 0usize;
+    let ok_a = unsafe {
+        (h.hooks.install_detour)(
+            h.hooks.ctx,
             bytes_fn,
+            std::ptr::null(),
+            0,
             set_body_bytes as *const () as usize,
-            std::ptr::null(),
-            0,
+            &mut tramp_a,
         )
     };
-    let tramp_b = unsafe {
-        (s.hooks_ext.runtime_hook)(
+    let ok_b = unsafe {
+        (h.hooks.install_detour)(
+            h.hooks.ctx,
             string_fn,
-            set_body_string as *const () as usize,
             std::ptr::null(),
             0,
+            set_body_string as *const () as usize,
+            &mut tramp_b,
         )
     };
-    if tramp_a != 0 && tramp_b != 0 {
+    if ok_a && ok_b && tramp_a != 0 && tramp_b != 0 {
         ORIG_BYTES.store(tramp_a, Ordering::Release);
         ORIG_STRING.store(tramp_b, Ordering::Release);
         log("libHttpClient runtime detours installed");
         return;
     }
-    if tramp_a != 0 {
-        let _ = (s.hooks_ext.runtime_unhook)(bytes_fn);
+    if ok_a {
+        unsafe {
+            let _ = (h.hooks.remove_detour)(h.hooks.ctx, bytes_fn);
+        }
     }
-    if tramp_b != 0 {
-        let _ = (s.hooks_ext.runtime_unhook)(string_fn);
+    if ok_b {
+        unsafe {
+            let _ = (h.hooks.remove_detour)(h.hooks.ctx, string_fn);
+        }
     }
 
     ORIG_BYTES.store(bytes_fn, Ordering::Release);
     ORIG_STRING.store(string_fn, Ordering::Release);
     let ha = (set_body_bytes as *const () as usize).to_le_bytes();
     let hb = (set_body_string as *const () as usize).to_le_bytes();
-    if s.host_ext.write_bytes(slot, &ha) && s.host_ext.write_bytes(other, &hb) {
+    if h.memory.write_bytes(slot, &ha) && h.memory.write_bytes(other, &hb) {
         log("libHttpClient IAT slots patched");
     } else {
         log("libHttpClient hook installation failed");
     }
 }
 
-fn audio_worker(s: Session, rx: Receiver<AudioCmd>) {
-    let use_v25 = s.has_v25();
+fn audio_worker(h: HostApi, rx: Receiver<AudioCmd>) {
     while let Ok(cmd) = rx.recv() {
         match cmd {
             AudioCmd::Stop => {
-                if use_v25 {
-                    s.audio_v25.clip_stop_slot(0);
-                } else {
-                    s.audio.stop();
-                }
+                h.audio.clip_stop_slot(0);
             }
             AudioCmd::PlayVariant(variant, volume) => {
                 if let Some((rate, ch, pcm)) = console_audio::audio_pcm_f32(&variant, volume) {
-                    if use_v25 {
-                        let _ = s.audio_v25.clip_play_pcm_slot(0, rate, ch, &pcm, 1.0);
-                    } else {
-                        let _ = s.audio.pcm(rate, ch, &pcm, 1.0);
-                    }
+                    let _ = h.audio.clip_play_pcm_slot(0, rate, ch, &pcm, 1.0);
                 }
             }
             AudioCmd::PlayChime(volume) => {
                 let (rate, ch, pcm) = console_audio::chime_f32(volume);
-                if use_v25 {
-                    let _ = s.audio_v25.clip_play_pcm_slot(0, rate, ch, &pcm, 1.0);
-                } else {
-                    let _ = s.audio.pcm(rate, ch, &pcm, 1.0);
-                }
+                let _ = h.audio.clip_play_pcm_slot(0, rate, ch, &pcm, 1.0);
             }
         }
     }
@@ -321,6 +321,7 @@ struct AppState {
     controller_hint: bool,
     release_deadline: Option<Instant>,
     prev_pads: HashMap<u32, u16>,
+    prev_guides: HashMap<u32, bool>,
     chord_guard: HashMap<u32, u16>,
     held_vks: [bool; 256],
     prev_keys: [bool; 18],
@@ -388,6 +389,7 @@ impl AppState {
             controller_hint: false,
             release_deadline: None,
             prev_pads: HashMap::new(),
+            prev_guides: HashMap::new(),
             chord_guard: HashMap::new(),
             held_vks: [false; 256],
             prev_keys: [false; 18],
@@ -432,7 +434,7 @@ impl AppState {
         }
     }
 
-    fn tick(&mut self, s: &Session) {
+    fn tick(&mut self, h: &HostApi) {
         if self.last_locale.elapsed() >= Duration::from_secs(5) {
             self.last_locale = Instant::now();
             if let Some((l, _)) = profile_language::read_saved() {
@@ -489,7 +491,7 @@ impl AppState {
             self.save_progress_now();
         }
 
-        let focused = s.input_ext.in_view();
+        let focused = (h.input.window_focused)();
         if !focused && self.list_open {
             self.list_open = false;
         }
@@ -497,54 +499,26 @@ impl AppState {
             log(&msg);
         }
 
-        // Hub text typing via PengVIn's Unicode text capture
-        if s.has_v25() {
-            let want_text = self.list_open && self.hub_open && self.hub.editing;
-            s.input_v25.set_want_text(want_text);
-            if want_text {
-                let mut buf = [0u32; 32];
-                let n = s.input_v25.drain_typed(&mut buf);
-                for &cp in &buf[..n] {
-                    if cp == 8 {
-                        let before = self.hub.cursor_byte();
-                        // Backspace handled via Action::Filter in editing mode
-                        let _ = self.hub.action(
-                            Action::Filter,
-                            &self.progress,
-                            self.prefs.effective_interface() == 3,
-                            true,
-                        );
-                        let _ = before;
-                    } else if let Some(ch) = char::from_u32(cp) {
-                        if !ch.is_control() && self.hub.query.chars().count() < 80 {
-                            let at = self.hub.cursor_byte();
-                            self.hub.query.insert(at, ch);
-                            // Advance cursor by calling CursorRight
-                            let _ = self.hub.action(
-                                Action::CursorRight,
-                                &self.progress,
-                                self.prefs.effective_interface() == 3,
-                                true,
-                            );
-                        }
-                    }
-                }
-            }
+        // Handle host-managed hotkey action toggle (ABI v1.6 ActionsApi).
+        if TOGGLE_REQUESTED.swap(false, Ordering::AcqRel) {
+            self.hub_open = false;
+            self.hub.leave();
+            self.list_open = !self.list_open;
+            self.settings_open = false;
         }
 
         // Manage focus & input blocking
         if self.list_open && !self.was_open {
-            let _ = s.focus(true);
-            if s.has_v25() {
-                s.input_v25.set_cursor_visible(true);
+            let _ = h.input.focus(true);
+            h.input.set_cursor_visible(true);
+            if h.has_window() {
+                h.window.set_cursor_hidden(false);
             }
             self.was_open = true;
             self.release_deadline = None;
         } else if !self.list_open && self.was_open {
-            let _ = s.focus(false);
-            if s.has_v25() {
-                s.input_v25.set_cursor_visible(false);
-            }
+            let _ = h.input.focus(false);
+            h.input.set_cursor_visible(false);
             self.hub_open = false;
             self.hub.leave();
             self.capture = None;
@@ -557,13 +531,18 @@ impl AppState {
         }
 
         if self.list_open {
-            s.input_ext
-                .block(BLOCK_KEYBOARD | BLOCK_ALL_PAD | BLOCK_MOUSE);
+            h.input.block(BLOCK_KEYBOARD | BLOCK_ALL_PAD | BLOCK_MOUSE);
         } else if let Some(deadline) = self.release_deadline {
-            let pad_held = s
-                .input_ext
-                .pad_state()
-                .is_some_and(|p| gameinput_to_xinput(p.buttons) & settings::DIGITAL != 0);
+            let mut pad_held = false;
+            let mut tmp = Pad::default();
+            for slot in 0..4u32 {
+                if unsafe { (h.input.pad_state)(slot, &mut tmp) }
+                    && gameinput_to_xinput(tmp.buttons) & settings::DIGITAL != 0
+                {
+                    pad_held = true;
+                    break;
+                }
+            }
             let key_held = self.key((self.prefs.shortcut & 255) as i32)
                 || self.key((self.prefs.settings_key & 255) as i32)
                 || self.key((self.prefs.achievements_key & 255) as i32)
@@ -571,8 +550,7 @@ impl AppState {
             if !pad_held && !key_held || Instant::now() >= deadline {
                 self.release_deadline = None;
             } else {
-                s.input_ext
-                    .block(BLOCK_KEYBOARD | BLOCK_ALL_PAD | BLOCK_MOUSE);
+                h.input.block(BLOCK_KEYBOARD | BLOCK_ALL_PAD | BLOCK_MOUSE);
             }
         }
 
@@ -600,13 +578,6 @@ impl AppState {
                     } else {
                         send_audio(AudioCmd::PlayChime(self.prefs.volume));
                     }
-                }
-                if !s.has_v25() {
-                    let (name, score, _) = locale::entry(id);
-                    s.draw2d_v25.notify_for(
-                        &format!("{name} ({score} G)"),
-                        ((TOAST_IN + hold + TOAST_OUT) * 1000.0) as u32,
-                    );
                 }
                 self.toast = Some(ActiveToast {
                     id,
@@ -894,14 +865,14 @@ impl AppState {
     fn on_gamepad(&mut self, slot: u32, connected: bool, pad: Pad) -> u32 {
         if !connected {
             self.prev_pads.remove(&slot);
+            self.prev_guides.remove(&slot);
             self.chord_guard.remove(&slot);
             return if self.list_open { u32::MAX } else { 0 };
         }
 
-        let vendor = SESSION
+        let vendor = HOST
             .get()
-            .filter(|s| s.has_v25())
-            .map(|s| s.input_v25.pad_vendor(slot))
+            .map(|h| h.input.pad_vendor(slot))
             .unwrap_or(PadVendor::Generic);
         let dev = match vendor {
             PadVendor::PlayStation => 2,
@@ -909,10 +880,18 @@ impl AppState {
         };
         settings::set_device(dev);
 
+        // ABI v1.6: Xbox Guide / PS / Home button via input_more.pad_extras.
+        let guide_down = HOST
+            .get()
+            .filter(|h| h.has_input_more())
+            .is_some_and(|h| h.input_more.pad_extras(slot) & PAD_EXTRA_GUIDE != 0);
+        let prev_guide = self.prev_guides.insert(slot, guide_down).unwrap_or(false);
+        let guide_pressed = guide_down && !prev_guide;
+
         let cur = gameinput_to_xinput(pad.buttons);
         let prev = self.prev_pads.get(&slot).copied().unwrap_or(0);
         let pad_down = |mask: u16| mask != 0 && (cur & mask == mask) && (prev & mask != mask);
-        if cur & !prev & settings::DIGITAL != 0 {
+        if guide_down || (cur & !prev & settings::DIGITAL != 0) {
             self.controller_hint = true;
         }
 
@@ -926,7 +905,7 @@ impl AppState {
         }
 
         let pad_binding = settings::effective_controller(self.prefs.controller, false);
-        let controller_pressed = pad_down(pad_binding);
+        let controller_pressed = guide_pressed || pad_down(pad_binding);
         let settings_pad_pressed = !chord_busy && pad_down(self.prefs.settings_pad);
         let ach_pad_pressed = !chord_busy && pad_down(self.prefs.achievements_pad);
 
@@ -1142,73 +1121,75 @@ impl AppState {
         }
         let (cw, ch) = self.last_screen;
         if buttons & 1 != 0 {
-            if let Some(s) = SESSION.get().filter(|s| s.has_v25()) {
-                let (px, py, sw, sh) = s.input_v25.pointer_abs();
-                let (w, h) = if sw > 0.0 && sh > 0.0 { (sw, sh) } else { (cw, ch) };
-                if self.hub_open {
-                    let g = Geometry::new(w, h);
-                    let (base, _) = drawer_geometry(w, h);
-                    let nav_s = base * self.prefs.scale_pct() as f32 / 100.0;
-                    if let Some(target) = nav_hit(g, nav_s, &self.prefs, false, px, py) {
-                        let next = target.resolve(1);
-                        self.hub.leave();
-                        self.hub_open = next == 1;
-                        self.settings_open = next == 2;
-                        self.settings_page = settings::ROOT;
-                        self.settings_row = 0;
-                    } else {
-                        let (hx, hy) = g.point(px, py);
-                        let ps = self.prefs.effective_interface() == 3;
-                        if self.hub.click(hx, hy, &self.progress, ps, true) == Outcome::Back {
-                            self.hub_open = false;
+            if let Some(h) = HOST.get() {
+                let (mut px, mut py) = (0.0f32, 0.0f32);
+                if unsafe { (h.input.pointer_pos)(&mut px, &mut py) } {
+                    let (w, h) = (cw, ch);
+                    if self.hub_open {
+                        let g = Geometry::new(w, h);
+                        let (base, _) = drawer_geometry(w, h);
+                        let nav_s = base * self.prefs.scale_pct() as f32 / 100.0;
+                        if let Some(target) = nav_hit(g, nav_s, &self.prefs, false, px, py) {
+                            let next = target.resolve(1);
                             self.hub.leave();
-                        }
-                    }
-                } else {
-                    let (base, _) = drawer_geometry(w, h);
-                    let sc = base * self.prefs.scale_pct() as f32 / 100.0;
-                    let panel_w = PANEL_W * sc;
-                    let ox = if self.prefs.right_side { (w - panel_w).max(0.0) } else { 0.0 };
-                    let lx = (px - ox) / sc;
-                    let ly = py / sc;
-                    if (0.0..PANEL_W).contains(&lx) {
-                        if let Some(target) = nav_target(&self.prefs, false, lx, ly) {
-                            let cur = if self.settings_open { 2 } else { 0 };
-                            let next = target.resolve(cur);
                             self.hub_open = next == 1;
                             self.settings_open = next == 2;
                             self.settings_page = settings::ROOT;
                             self.settings_row = 0;
-                        } else if self.settings_open {
-                            if let Some(row) = settings::row_at(self.settings_page, ly) {
-                                self.settings_row = row;
-                                if self.settings_page == settings::ROOT {
-                                    self.settings_page = row + 1;
-                                    self.settings_row = 0;
-                                } else if self.settings_page == 1 && row < 6 {
-                                    self.capture_settings = row / 2;
-                                    if row % 2 == 0 {
-                                        self.pad_capture = Some((Instant::now(), PadCapture::default()));
+                        } else {
+                            let (hx, hy) = g.point(px, py);
+                            let ps = self.prefs.effective_interface() == 3;
+                            if self.hub.click(hx, hy, &self.progress, ps, true) == Outcome::Back {
+                                self.hub_open = false;
+                                self.hub.leave();
+                            }
+                        }
+                    } else {
+                        let (base, _) = drawer_geometry(w, h);
+                        let sc = base * self.prefs.scale_pct() as f32 / 100.0;
+                        let panel_w = PANEL_W * sc;
+                        let ox = if self.prefs.right_side { (w - panel_w).max(0.0) } else { 0.0 };
+                        let lx = (px - ox) / sc;
+                        let ly = py / sc;
+                        if (0.0..PANEL_W).contains(&lx) {
+                            if let Some(target) = nav_target(&self.prefs, false, lx, ly) {
+                                let cur = if self.settings_open { 2 } else { 0 };
+                                let next = target.resolve(cur);
+                                self.hub_open = next == 1;
+                                self.settings_open = next == 2;
+                                self.settings_page = settings::ROOT;
+                                self.settings_row = 0;
+                            } else if self.settings_open {
+                                if let Some(row) = settings::row_at(self.settings_page, ly) {
+                                    self.settings_row = row;
+                                    if self.settings_page == settings::ROOT {
+                                        self.settings_page = row + 1;
+                                        self.settings_row = 0;
+                                    } else if self.settings_page == 1 && row < 6 {
+                                        self.capture_settings = row / 2;
+                                        if row % 2 == 0 {
+                                            self.pad_capture = Some((Instant::now(), PadCapture::default()));
+                                        } else {
+                                            self.capture = Some((Instant::now(), false, None));
+                                        }
+                                        self.capture_error = false;
+                                    } else if self.settings_page == 2 && row == 3 {
+                                        if self.toast.is_none() && self.queue.is_empty() {
+                                            self.queue.push_back((0, true));
+                                        }
                                     } else {
-                                        self.capture = Some((Instant::now(), false, None));
-                                    }
-                                    self.capture_error = false;
-                                } else if self.settings_page == 2 && row == 3 {
-                                    if self.toast.is_none() && self.queue.is_empty() {
-                                        self.queue.push_back((0, true));
-                                    }
-                                } else {
-                                    let dir = settings::click_dir(self.settings_page, row, lx);
-                                    let before = self.prefs;
-                                    self.apply_setting(self.settings_page, row, dir);
-                                    if self.prefs != before {
-                                        self.prefs_saved = self.prefs.save();
+                                        let dir = settings::click_dir(self.settings_page, row, lx);
+                                        let before = self.prefs;
+                                        self.apply_setting(self.settings_page, row, dir);
+                                        if self.prefs != before {
+                                            self.prefs_saved = self.prefs.save();
+                                        }
                                     }
                                 }
+                            } else if sidebar_hit(lx, ly) {
+                                self.hub_open = true;
+                                self.hub.leave();
                             }
-                        } else if sidebar_hit(lx, ly) {
-                            self.hub_open = true;
-                            self.hub.leave();
                         }
                     }
                 }
@@ -2124,52 +2105,129 @@ fn draw_hub_keyboard(state: &AppState, ov: &Overlay, g: Geometry, t: &crate::the
     );
 }
 
-// --- PengVIn Listeners ---
+// --- PengVIn ABI v1.6 Callbacks ---
 
-unsafe extern "C" fn on_keys_cb(ptr: *const u8, len: usize) {
-    let vks = if ptr.is_null() || len == 0 {
-        &[]
-    } else {
-        std::slice::from_raw_parts(ptr, len)
-    };
+unsafe extern "C" fn on_action_toggle_cb(_user: usize, _id: u32) {
+    TOGGLE_REQUESTED.store(true, Ordering::Release);
+}
+
+unsafe extern "C" fn on_config_notifications_cb(_user: usize, _id: u32, value: bool) {
     if let Some(app) = APP.get() {
         if let Ok(mut g) = app.lock() {
-            g.on_keys(vks);
+            if g.prefs.notifications != value {
+                g.prefs.notifications = value;
+                let _ = g.prefs.save();
+            }
         }
     }
 }
 
-extern "C" fn on_captures_cb(_vk: u8) -> bool {
-    APP.get()
-        .and_then(|a| a.lock().ok())
-        .is_some_and(|g| g.list_open || g.capture.is_some() || g.pad_capture.is_some())
+unsafe extern "C" fn on_config_sound_cb(_user: usize, _id: u32, value: bool) {
+    if let Some(app) = APP.get() {
+        if let Ok(mut g) = app.lock() {
+            if g.prefs.sound != value {
+                g.prefs.sound = value;
+                let _ = g.prefs.save();
+            }
+        }
+    }
 }
 
-extern "C" fn on_gamepad_cb(slot: u32, connected: bool, pad: Pad) -> u32 {
-    APP.get()
-        .and_then(|a| a.lock().ok())
-        .map_or(0, |mut g| g.on_gamepad(slot, connected, pad))
+unsafe extern "C" fn on_key_cb(
+    _user: usize,
+    vk: u8,
+    down: bool,
+    _repeats: u16,
+    modifiers: u8,
+) -> bool {
+    let Some(app) = APP.get() else {
+        return false;
+    };
+    let Ok(mut g) = app.lock() else {
+        return false;
+    };
+    g.held_vks[vk as usize] = down;
+
+    // Layout-aware text typing for the Hub search bar via ABI v1.6 KeyboardApi.
+    if down && g.list_open && g.hub_open && g.hub.editing {
+        let ps = g.prefs.effective_interface() == 3;
+        if vk == 0x08 {
+            let AppState {
+                ref mut hub,
+                ref progress,
+                ..
+            } = *g;
+            let _ = hub.action(Action::Filter, progress, ps, true);
+        } else if let Some(h) = HOST.get().filter(|h| h.has_keyboard()) {
+            let typed = h.keyboard.key_text(vk, modifiers);
+            let AppState {
+                ref mut hub,
+                ref progress,
+                ..
+            } = *g;
+            for ch in typed.chars() {
+                if !ch.is_control() && hub.query.chars().count() < 80 {
+                    let at = hub.cursor_byte();
+                    hub.query.insert(at, ch);
+                    let _ = hub.action(Action::CursorRight, progress, ps, true);
+                }
+            }
+        }
+    }
+
+    let mut active = Vec::with_capacity(16);
+    for (i, &held) in g.held_vks.iter().enumerate() {
+        if held {
+            active.push(i as u8);
+        }
+    }
+    g.on_keys(&active);
+    g.list_open || g.capture.is_some() || g.pad_capture.is_some()
 }
 
-extern "C" fn on_mouse_cb(buttons: u8, dx: i32, dy: i32, wheel: i32) -> bool {
+unsafe extern "C" fn on_gamepad_cb(
+    _user: usize,
+    slot: u32,
+    connected: bool,
+    pad: *mut Pad,
+) -> u32 {
+    if pad.is_null() {
+        return 0;
+    }
+    APP.get()
+        .and_then(|a| a.lock().ok())
+        .map_or(0, |mut g| g.on_gamepad(slot, connected, *pad))
+}
+
+unsafe extern "C" fn on_mouse_cb(
+    _user: usize,
+    buttons: u8,
+    dx: i32,
+    dy: i32,
+    wheel: i32,
+) -> bool {
     APP.get()
         .and_then(|a| a.lock().ok())
         .is_some_and(|mut g| g.on_mouse(buttons, dx, dy, wheel))
 }
 
-extern "C" fn on_tick_cb(_frame: u32, _elapsed: f64, _player: bool) {
-    let (Some(s), Some(app)) = (SESSION.get(), APP.get()) else {
+unsafe extern "C" fn on_tick_cb(_user: usize, _frame: u32, _elapsed: f64, _player: bool) {
+    let (Some(h), Some(app)) = (HOST.get(), APP.get()) else {
         return;
     };
     if let Ok(mut g) = app.lock() {
-        g.tick(s);
+        g.tick(h);
     }
 }
 
-extern "C" fn on_overlay_cb(ov: &Overlay) {
+unsafe extern "C" fn on_overlay_cb(_user: usize, ov: *const Overlay) {
     let Some(app) = APP.get() else {
         return;
     };
+    if ov.is_null() {
+        return;
+    }
+    let ov = &*ov;
     if let Ok(mut g) = app.lock() {
         g.last_screen = (ov.width, ov.height);
         if g.list_open {
@@ -2185,7 +2243,7 @@ extern "C" fn on_overlay_cb(ov: &Overlay) {
     }
 }
 
-extern "C" fn on_shutdown_cb() {
+unsafe extern "C" fn on_shutdown_cb(_user: usize) {
     SHUTTING_DOWN.store(true, Ordering::Release);
     send_audio(AudioCmd::Stop);
     if let Some(app) = APP.get() {
@@ -2198,27 +2256,25 @@ extern "C" fn on_shutdown_cb() {
     }
 }
 
-/// PengVIn native mod ABI 2.5 entry point (`pengvin_mod_v2`).
+/// PengVIn native mod ABI v1.6 entry point (`pengvin_mod_entry`).
 #[no_mangle]
-pub unsafe extern "C" fn pengvin_mod_v2(
-    session: &Session,
-    ini_path: *const c_char,
-    _install: &mut Install,
-    listeners: &mut Listeners,
+pub unsafe extern "C" fn pengvin_mod_entry(
+    host: *const HostApi,
+    callbacks: *mut ModCallbacks,
 ) -> bool {
-    if !ini_path.is_null() {
-        if let Ok(s) = CStr::from_ptr(ini_path).to_str() {
-            if !s.is_empty() {
-                settings::set_ini_path(PathBuf::from(s));
-            }
-        }
+    if host.is_null() || callbacks.is_null() {
+        return false;
     }
-    if !session.data_dir.is_null() {
-        if let Ok(s) = CStr::from_ptr(session.data_dir).to_str() {
-            if !s.is_empty() {
-                state::set_data_dir(PathBuf::from(s));
-            }
-        }
+    let host = &*host;
+    if host.abi_version != ABI_VERSION || (host.size as usize) < std::mem::size_of::<HostApi>() {
+        return false;
+    }
+
+    let data_dir_str = host.data_dir.as_str();
+    if !data_dir_str.is_empty() {
+        let dir = PathBuf::from(data_dir_str);
+        settings::set_ini_path(dir.join("achievements.ini"));
+        state::set_data_dir(dir);
     }
 
     let dir = state::dir();
@@ -2231,10 +2287,10 @@ pub unsafe extern "C" fn pengvin_mod_v2(
             .ok();
     }
 
-    let _ = SESSION.set(*session);
+    let _ = HOST.set(*host);
     crate::draw::dashboard::native_playtime::set_host(
-        session.host.base,
-        session.host.image_size,
+        host.title_base,
+        host.title_image_size,
         host_read_bytes,
     );
 
@@ -2243,30 +2299,70 @@ pub unsafe extern "C" fn pengvin_mod_v2(
 
     let (atx, arx) = mpsc::channel();
     let _ = AUDIO_TX.set(Mutex::new(atx));
-    let s_audio = *session;
+    let h_audio = *host;
     let _ = std::thread::Builder::new()
         .name("meritline-audio".into())
-        .spawn(move || audio_worker(s_audio, arx));
+        .spawn(move || audio_worker(h_audio, arx));
 
-    let _ = APP.set(Mutex::new(AppState::new(rx)));
+    let app_state = AppState::new(rx);
+    let default_notif = app_state.prefs.notifications;
+    let default_sound = app_state.prefs.sound;
+    let _ = APP.set(Mutex::new(app_state));
 
-    let s_hooks = *session;
+    // Register ABI v1.6 host-managed hotkey action.
+    let toggle_desc = ActionDesc {
+        size: std::mem::size_of::<ActionDesc>() as u32,
+        id: Utf8::new("toggle_hub"),
+        label: Utf8::new("Toggle Meritline"),
+        description: Utf8::new("Open or close the Meritline achievements overlay."),
+        default_key: KeyChord {
+            vk: 0x77, // F8
+            modifiers: crate::pengvin_abi::MOD_CTRL | crate::pengvin_abi::MOD_SHIFT,
+        },
+        consume: true,
+        default_pad: PadChord { buttons: 0 },
+        callback: Some(on_action_toggle_cb),
+        user: 0,
+    };
+    let _ = (host.actions.register)(host.actions.ctx, &toggle_desc);
+
+    // Register ABI v1.6 Mod Menu settings.
+    let _ = (host.config.register_bool)(
+        host.config.ctx,
+        Utf8::new("notifications"),
+        Utf8::new("Achievement Toasts"),
+        Utf8::new("Show unlock notification toasts in-game."),
+        default_notif,
+        Some(on_config_notifications_cb),
+        0,
+    );
+    let _ = (host.config.register_bool)(
+        host.config.ctx,
+        Utf8::new("sound"),
+        Utf8::new("Unlock Sound"),
+        Utf8::new("Play sound effects when unlocking achievements."),
+        default_sound,
+        Some(on_config_sound_cb),
+        0,
+    );
+
+    let h_hooks = *host;
     let _ = std::thread::Builder::new()
         .name("meritline-hooks".into())
-        .spawn(move || install_hooks_worker(s_hooks));
+        .spawn(move || install_hooks_worker(h_hooks));
 
-    listeners.input.keys = Some(on_keys_cb);
-    listeners.input.captures = Some(on_captures_cb);
-    listeners.gamepad = Some(on_gamepad_cb);
-    listeners.mouse = Some(on_mouse_cb);
-    listeners.tick = Some(on_tick_cb);
-    listeners.overlay = Some(on_overlay_cb);
-    listeners.shutdown = Some(on_shutdown_cb);
+    let cb = &mut *callbacks;
+    cb.tick = Some(on_tick_cb);
+    cb.overlay = Some(on_overlay_cb);
+    cb.on_key = Some(on_key_cb);
+    cb.on_mouse = Some(on_mouse_cb);
+    cb.on_gamepad = Some(on_gamepad_cb);
+    cb.shutdown = Some(on_shutdown_cb);
 
     log(&format!(
-        "pengvin_mod_v2 initialized (ABI {}.{}, data_dir={})",
-        session.major,
-        session.minor,
+        "pengvin_mod_entry initialized (ABI v{}.{}, data_dir={})",
+        host.abi_version,
+        6,
         dir.display()
     ));
     true
