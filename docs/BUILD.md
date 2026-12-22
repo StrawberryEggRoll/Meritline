@@ -16,7 +16,7 @@ Windows compilation and in-game testing are required for this consolidated build
 
 ---
 
-# Building Meritline for Linux (`x86_64-unknown-linux-gnu` / PengVIn ABI 2.5)
+# Building Meritline for Linux (`x86_64-unknown-linux-gnu` / PengVIn ABI v1.6)
 
 No external crate dependencies or WebView2 SDK are required on Linux.
 
@@ -24,10 +24,10 @@ No external crate dependencies or WebView2 SDK are required on Linux.
 cargo build --release --target x86_64-unknown-linux-gnu
 ```
 
-Verify the `pengvin_mod_v2` symbol is exported:
+Verify the `pengvin_mod_entry` symbol is exported:
 
 ```sh
-nm -D target/x86_64-unknown-linux-gnu/release/libachievements.so | grep pengvin_mod_v2
+nm -D target/x86_64-unknown-linux-gnu/release/libachievements.so | grep pengvin_mod_entry
 ```
 
 Drop `target/x86_64-unknown-linux-gnu/release/libachievements.so` into PengVIn's `asi` folder (`config.toml`: `[dev] asi = "/path/to/asi"`).

@@ -649,15 +649,12 @@ impl AppState {
                 let extras = h.input_more.pad_extras(slot);
                 let guide_down = extras & PAD_EXTRA_GUIDE != 0;
                 let prev_guide = self.prev_guides.insert(slot, guide_down).unwrap_or(false);
-                if guide_down && !prev_guide {
-                    log(&format!("pad_extras: slot={slot} extras={extras:#x} (guide pressed)"));
-                    if self.release_deadline.is_none() {
-                        self.controller_hint = true;
-                        self.hub_open = false;
-                        self.hub.leave();
-                        self.list_open = !self.list_open;
-                        self.settings_open = false;
-                    }
+                if guide_down && !prev_guide && self.release_deadline.is_none() {
+                    self.controller_hint = true;
+                    self.hub_open = false;
+                    self.hub.leave();
+                    self.list_open = !self.list_open;
+                    self.settings_open = false;
                 }
             }
         }
