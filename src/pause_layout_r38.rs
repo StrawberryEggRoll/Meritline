@@ -10,7 +10,14 @@ pub const ROW_W:f32=759.;
 pub const ROW_Y:f32=221.;
 pub const STEP:f32=84.;
 pub const ROW_H:f32=78.;
-pub const TABS:[(f32,f32);6]=[(92.,116.),(214.,216.),(436.,180.),(622.,127.),(755.,225.),(986.,176.)];
+// The game's own Settings tabs, measured at 1080 lines: capitals 19 px high, boxes 5 px apart,
+// sides leaning 3 px.
+pub const TABS:[(f32,f32);6]=[(92.,132.),(229.,240.),(474.,205.),(684.,150.),(839.,250.),(1094.,195.)];
+pub const TAB_Y:f32=97.;
+pub const TAB_H:f32=38.;
+pub const TAB_LEAN:f32=3.;
+pub const TAB_TEXT:f32=27.;
+pub const TAB_NEXT_X:f32=1299.;
 pub const SUPPORT_TAB:usize=5;
 pub const SETTINGS_TAB:usize=4;
 pub const SETTINGS_ROWS:usize=18;
@@ -103,9 +110,9 @@ pub fn footer_layout(primary_width:Option<f32>,back_width:f32,controller:bool)->
     FooterLayout{primary,back}
 }
 pub fn tab_hit(x:f32,y:f32)->Option<usize>{
-    if !(98.0..135.0).contains(&y){return None;}
-    let t=(y-98.)/37.;
-    TABS.iter().position(|&(left,w)|x>=left+8.*(1.-t)&&x<left+w-8.*t)
+    if !(TAB_Y..TAB_Y+TAB_H).contains(&y){return None;}
+    let t=(y-TAB_Y)/TAB_H;
+    TABS.iter().position(|&(left,w)|x>=left+TAB_LEAN*(1.-t)&&x<left+w-TAB_LEAN*t)
 }
 pub fn row_hit(x:f32,y:f32)->Option<usize>{
     if !(ROW_X..ROW_X+ROW_W).contains(&x)||y<ROW_Y{return None;}
@@ -186,7 +193,7 @@ mod tests{
         assert!(!pause_platform(2,1,true));
         assert_eq!(COMMUNITY_URL,"https://fluxer.gg/rHJRWvaw");
         assert_eq!(super::super::packed_rgb::qr().len(),410*410*3);
-        assert_eq!(tab_hit(1060.,116.),Some(SUPPORT_TAB));
+        assert_eq!(tab_hit(1190.,116.),Some(SUPPORT_TAB));
     }
     #[test]fn cursor_crosses_pages_without_losing_selection(){
         assert_eq!(moved(54,0,7,1),(1,0));assert_eq!(moved(54,1,0,-1),(0,7));
@@ -202,7 +209,7 @@ mod tests{
         assert_eq!(row_hit(100.,300.),None);assert_eq!(row_hit(100.,309.),Some(1));
         assert_eq!(row_hit(900.,309.),None);assert_eq!(row_hit(100.,221.+7.*84.+20.),Some(7));
         for (i,(l,w)) in TABS.into_iter().enumerate(){assert_eq!(tab_hit(l+w/2.,116.),Some(i));}
-        assert_eq!(tab_hit(1200.,116.),None);assert_eq!(filter_step(0,false),5);assert_eq!(filter_step(3,true),4);assert_eq!(filter_step(4,true),5);assert_eq!(filter_step(5,true),0);
+        assert_eq!(tab_hit(TAB_NEXT_X,116.),None);for pair in TABS.windows(2){assert_eq!(pair[0].0+pair[0].1+5.,pair[1].0);}assert_eq!(filter_step(0,false),5);assert_eq!(filter_step(3,true),4);assert_eq!(filter_step(4,true),5);assert_eq!(filter_step(5,true),0);
     }
 }
 

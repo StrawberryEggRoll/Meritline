@@ -304,9 +304,9 @@ fn footer(a:&mut Paint,hub:&Hub,primary:Option<&str>,back_label:&str,select:&str
     }
 }
 fn tab(a:&mut Paint,x:f32,w:f32,selected:bool){
-    let g=a.g;let y=98.;let h=37.;
+    let g=a.g;let y=layout::TAB_Y;let h=layout::TAB_H;
     let (px,py,pw,ph)=(g.x+x*g.s,g.y+y*g.s,w*g.s,h*g.s);
-    let tilt=8.*g.s;
+    let tilt=layout::TAB_LEAN*g.s;
     let coverage=|xx:f32,yy:f32|{
         let s=((yy-py)/ph).clamp(0.,1.);
         (xx-(px+tilt*(1.-s))).min(px+pw-tilt*s-xx).min(yy-py).min(py+ph-yy)+0.5
@@ -379,17 +379,13 @@ fn support_page(a:&mut Paint,hub:&Hub,controller:bool,select:&str,back:&str,back
     let l=community_labels();let u=update_labels_r45::labels();let title_font=heading();let strong_font=body(true);let regular=body(false);
     let fg=rgb(0xF6EAF7);let accent=rgb(0xF4A3D0);let muted=rgb(0xD1BBD4);
     label(a,&title_font,l[1],47.,166.,759.,44.,29.,fg,0,false);
-    // Same original Meritline list geometry and selection background as achievements.
     for (i,text) in [l[6],l[7],u[0]].into_iter().enumerate(){
         let y=layout::COMMUNITY_ROW_Y+i as f32*layout::COMMUNITY_ROW_STEP;
         let active=hub.community_selected==i;
-        if active{
-            a.rect(layout::ROW_X,y,layout::ROW_W,layout::ROW_H,3.,rgb(0xD9C8DF));
-        }
-        label(a,&regular,text,66.,y,715.,layout::ROW_H,26.,if active{rgb(0x352139)}else{fg},0,false);
-        if !active{a.rect(66.,y+layout::ROW_H-1.,715.,1.,0.,alpha(0xEED5F4,38));}
+        list_row(a,y,layout::ROW_W,layout::ROW_H,active);
+        label(a,&regular,text,64.,y,715.,layout::ROW_H,27.,if active{rgb(ROW_INK)}else{fg},0,false);
     }
-    label(a,&regular,&format!("{} / {}",hub.community_selected+1,layout::COMMUNITY_ROWS),47.,919.,500.,48.,25.,fg,0,true);
+    list_counter(a,hub.community_selected+1,layout::COMMUNITY_ROWS,919.);
 
     let page_title=[l[6],l[7],u[0]][hub.community_selected.min(2)];
     label(a,&title_font,page_title,908.,166.,966.,48.,32.,fg,0,false);
@@ -490,6 +486,15 @@ fn selector_chevron(a:&mut Paint,x:f32,y:f32,right:bool,ink:Color){
         (radius+0.5-(ex*ex+ey*ey).sqrt()).clamp(0.,1.)
     });
 }
+// The highlighted row and the line under each row, the same on every pause tab.
+const ROW_INK:u32=0x28202B;
+fn list_row(a:&mut Paint,y:f32,w:f32,h:f32,active:bool){
+    if active{fade_rect(a,layout::ROW_X,y,w,h,0xF8F7F8,255,76,0.48);}
+    a.rect(layout::ROW_X,y+h,w,1.,0.,alpha(0xEED5F4,38));
+}
+fn list_counter(a:&mut Paint,index:usize,count:usize,y:f32){
+    label(a,&body(false),&format!("{index} / {count}"),layout::ROW_X,y,300.,45.,23.,rgb(0xF6EAF7),0,false);
+}
 fn settings_preview(a:&mut Paint,hub:&Hub,p:&crate::settings::Preferences,controller:bool,select:&str,back:&str,back_label:&str,theme:&Theme,theme_pos:(usize,usize)){
     use crate::settings as cfg;
     let tr=crate::locale::interface;
@@ -531,8 +536,8 @@ fn settings_preview(a:&mut Paint,hub:&Hub,p:&crate::settings::Preferences,contro
         }
         if y+72.>layout::SETTINGS_BOTTOM{break;}
         let active=hub.settings_selected==i;
-        if active{fade_rect(a,47.,y,953.,72.,0xF8F7F8,255,76,0.48);}
-        let ink=if active{rgb(0x28202B)}else{fg};
+        list_row(a,y,953.,72.,active);
+        let ink=if active{rgb(ROW_INK)}else{fg};
         label(a,&regular,rows[i].0,64.,y,490.,72.,27.,ink,0,false);
         if i==9{
             let fraction=p.volume as f32/4.;
@@ -559,7 +564,6 @@ fn settings_preview(a:&mut Paint,hub:&Hub,p:&crate::settings::Preferences,contro
             selector_chevron(a,940.,y+36.,false,ink);
             selector_chevron(a,978.,y+36.,true,ink);
         }else{label(a,&regular,&rows[i].1,550.,y,425.,72.,25.,ink,DT_RIGHT,false);}
-        a.rect(47.,y+72.,953.,1.,0.,alpha(0xEED5F4,38));
     }
     a.rect(1010.,221.,6.,600.,3.,alpha(0xEED5F4,45));
     let last=layout::settings_start(layout::SETTINGS_ROWS-1).max(1);
@@ -568,7 +572,7 @@ fn settings_preview(a:&mut Paint,hub:&Hub,p:&crate::settings::Preferences,contro
     label(a,&heading(),rows[i].0,1170.,179.,696.,48.,32.,fg,0,false);
     fade_rect(a,1170.,231.,696.,2.,0xF4A3D0,255,0,0.);
     wrapped(a,&regular,crate::locale::interface(descriptions[i].0),1170.,253.,696.,150.,27.,fg);
-    label(a,&regular,&format!("{} / {}",i+1,rows.len()),47.,895.,300.,45.,23.,fg,0,false);
+    list_counter(a,i+1,rows.len(),895.);
 
     if hub.remap_text.is_some(){footer(a,hub,None,crate::locale::interface("Cancel"),select,back,controller);}else{footer(a,hub,if hub.settings_selected<6{Some(crate::locale::interface("Change"))}else{None},back_label,select,back,controller);}
 }
@@ -637,9 +641,9 @@ pub(super) fn render(hub:&Hub,p:&Progress,icons:&[Option<Icon>],ps:bool,g:Geomet
         let active=hub.pause_tab_index()==Some(i);
         let tab_label=if i==layout::SETTINGS_TAB{crate::settings::title(0)}else if i==layout::SUPPORT_TAB{community_labels()[0]}else{l[2+i]};
         tab(&mut a,x,w,active);
-        label(&mut a,&title_font,tab_label,x+11.,98.,w-22.,37.,23.,if active{rgb(0x2D2031)}else{rgb(0xF2E5F2)},DT_CENTER,false);
+        label(&mut a,&title_font,tab_label,x+11.,layout::TAB_Y,w-22.,layout::TAB_H,layout::TAB_TEXT,if active{rgb(0x2D2031)}else{rgb(0xF2E5F2)},DT_CENTER,false);
     }
-    badge(&mut a,&strong_font,1175.,105.,31.,23.,next,false);
+    badge(&mut a,&strong_font,layout::TAB_NEXT_X,105.,31.,23.,next,false);
     if hub.settings_open{
         settings_preview(&mut a,hub,prefs,controller,select,back,l[11],theme,theme_pos);
         a.c.finish();return Some(a.c);
@@ -654,36 +658,35 @@ pub(super) fn render(hub:&Hub,p:&Progress,icons:&[Option<Icon>],ps:bool,g:Geomet
     let items=hub.items(p,ps);
     let pos=layout::position(items.len(),hub.page,hub.selected);
     let (page,sel)=layout::split(items.len(),pos);
-    a.text(&format!("{} {}",items.len(),title.to_lowercase()),47.,172.,460.,34.,21.,fg,true,0);
-    a.text(&format!("{earned} {}",l[3].to_lowercase()),500.,172.,306.,34.,18.,muted,false,DT_RIGHT);
+    label(&mut a,&title_font,&format!("{} {}",items.len(),title.to_lowercase()),47.,170.,440.,40.,29.,fg,0,false);
+    a.text(&format!("{earned} {}",l[3].to_lowercase()),500.,173.,306.,34.,20.,muted,false,DT_RIGHT);
     // No search, sort, web-style divider or hidden form in this page.
     if items.is_empty(){a.text(l[6],47.,221.,759.,78.,25.,muted,false,0);}
     for (slot,&id) in items.iter().skip(page*layout::ROWS).take(layout::ROWS).enumerate(){
         let y=layout::ROW_Y+slot as f32*layout::STEP;
         let unlocked=done(p,id);let selected=slot==sel;let (name,pts,_)=details(id);
-        if selected{a.rect(47.,y,759.,78.,3.,rgb(0xD9C8DF));}
-        let row_fg=if selected{rgb(0x352139)}else{fg};
-        let row_muted=if selected{rgb(0x614867)}else{muted};
+        list_row(&mut a,y,layout::ROW_W,layout::ROW_H,selected);
+        let row_fg=if selected{rgb(ROW_INK)}else{fg};
+        let row_muted=if selected{rgb(ROW_INK)}else{muted};
         a.art(icons,id,59.,y+13.,52.,unlocked);
-        label(&mut a,&medium(),&name,126.,y,527.,78.,25.,row_fg,0,false);
+        label(&mut a,&regular,&name,126.,y,527.,78.,27.,row_fg,0,false);
         if hub.pins.contains(&id){a.glyph(PIN,660.,y+28.,22.,row_muted,0);}
-        a.glyph(if unlocked{CHECK}else{LOCK},705.,y+29.,20.,if selected{rgb(0x725174)}else if unlocked{accent}else{muted},0);
+        a.glyph(if unlocked{CHECK}else{LOCK},705.,y+29.,20.,if selected{rgb(ROW_INK)}else if unlocked{accent}else{muted},0);
         if ps{
             let tier=grade(id);
-            let cup=if selected{rgb([0x405A83,0x80631E,0x4B566A,0x844A2A][tier])}else{tier_color(tier)};
+            let cup=if selected{rgb([0x1F3560,0x4E3B08,0x2B3444,0x5A2C12][tier])}else{tier_color(tier)};
             a.glyph(TROPHY,768.,y+28.,22.,cup,if unlocked{255}else{0});
-        }else{a.text(&format!("{pts} G"),733.,y,56.,78.,20.,row_muted,false,DT_RIGHT);}
+        }else{a.text(&format!("{pts} G"),729.,y,60.,78.,22.,row_muted,false,DT_RIGHT);}
     }
     if items.len()>layout::ROWS{
-        a.rect(823.,221.,4.,670.,2.,alpha(0xFFE6FF,30));
+        a.rect(816.,221.,6.,670.,3.,alpha(0xEED5F4,45));
         let thumb=(670.*layout::ROWS as f32/items.len() as f32).max(36.);
         let pages=items.len().div_ceil(layout::ROWS).max(1);
         let offset=(670.-thumb)*page as f32/(pages-1).max(1) as f32;
-        a.rect(823.,221.+offset,4.,thumb,2.,rgb(0xCFACC8));
+        a.rect(816.,221.+offset,6.,thumb,3.,alpha(0xEED5F4,125));
     }
     let index=if items.is_empty(){0}else{pos+1};
-    let counter=format!("{index} / {}",items.len());
-    label(&mut a,&regular,&counter,47.,919.,500.,48.,27.,fg,0,true);
+    list_counter(&mut a,index,items.len(),919.);
     let selected=items.get(pos).copied();
     if let Some(id)=selected{
         let unlocked=done(p,id);let(name,pts,desc)=details(id);
