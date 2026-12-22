@@ -636,7 +636,26 @@ pub fn toast_with_preview(id: usize, icon: Option<&Icon>, s: f32, preview: bool,
     c.fill(0.0, 0.0, TOAST_W*s, TOAST_H*s, t.radius*s, &t.background);
     match icon {
         Some(i) => c.image(i, 14.0*s, 17.0*s, 58.0*s, t.icon_radius*s, None),
-        None => { c.circle(43.0*s, 46.0*s, 24.0*s, t.accent); c.trophy(43.0*s, 46.0*s, 21.0*s, t.on_accent); }
+        None => {
+            #[cfg(not(windows))]
+            if id < crate::state::COUNT {
+                c.images.push(ImageCmd {
+                    id,
+                    x: 14.0 * s,
+                    y: 17.0 * s,
+                    size: 58.0 * s,
+                    earned: true,
+                });
+            } else {
+                c.circle(43.0*s, 46.0*s, 24.0*s, t.accent);
+                c.trophy(43.0*s, 46.0*s, 21.0*s, t.on_accent);
+            }
+            #[cfg(windows)]
+            {
+                c.circle(43.0*s, 46.0*s, 24.0*s, t.accent);
+                c.trophy(43.0*s, 46.0*s, 21.0*s, t.on_accent);
+            }
+        }
     }
     let label = if preview { crate::settings::tr("Notification preview","Notificação de teste") } else { crate::locale::text(crate::locale::Word::Unlocked) };
     c.text(label, 84.0*s, 9.0*s, 252.0*s, 19.0*s, 12.0*s, &f.label, t.label, LINE);

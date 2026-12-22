@@ -6,15 +6,10 @@
 use crate::console_audio;
 use crate::data::LIST;
 use crate::draw::{
-    self, button_label, drawer_geometry, fit_scale, nav_items, nav_target, nav_widths, pages,
-    trophy_grade, NavTarget, ThemeRow, PANEL_W, PER_PAGE, TOAST_H, TOAST_W,
+    self, drawer_geometry, fit_scale, nav_target, pages, NavTarget, ThemeRow, PANEL_W, TOAST_H,
+    TOAST_W,
 };
-use crate::draw::dashboard::{
-    date_utc, details, done, footer_buttons, grade, grade_name, key_label, key_readable,
-    keyboard_focus_edge, keyboard_frame, keyboard_key_fill, keyboard_palette, nav_hit,
-    nav_offset, nav_scale_for, observed, sidebar_hit, title, toolbar_rect, Action, Filter, Focus,
-    Geometry, Hub, KeyboardStyle, Outcome, Sort, LEFT as HUB_LEFT,
-};
+use crate::draw::dashboard::{nav_hit, sidebar_hit, Action, Geometry, Hub, Outcome};
 use crate::icons;
 use crate::locale;
 use crate::pengvin_abi::{
@@ -23,9 +18,9 @@ use crate::pengvin_abi::{
     BLOCK_MOUSE, CODE_OK, HOOK_OK, PAD_EXTRA_GUIDE,
 };
 use crate::profile_language;
-use crate::settings::{self, new_text, tr, PadCapture, PadResult, Preferences};
+use crate::settings::{self, tr, PadCapture, PadResult, Preferences};
 use crate::state::{self, Progress, COUNT};
-use crate::theme::{Color, Fill, Theme};
+use crate::theme::{Color, Fill};
 use crate::theme_store::Themes;
 
 use std::borrow::Cow;
@@ -1473,29 +1468,89 @@ impl AppState {
             self.controller_hint = false;
         }
         let (cw, ch) = self.last_screen;
-        if buttons & 1 != 0 {
+        if left_edge {
             if let Some(h) = HOST.get() {
                 let (mut px, mut py) = (0.0f32, 0.0f32);
                 if unsafe { (h.input.pointer_pos)(&mut px, &mut py) } {
                     let (w, h) = (cw, ch);
                     if self.hub_open {
-                        let g = Geometry::new(w, h);
-                        let (base, _) = drawer_geometry(w, h);
-                        let nav_s = base * self.prefs.scale_pct() as f32 / 100.0;
-                        if let Some(target) = nav_hit(g, nav_s, &self.prefs, false, px, py) {
-                            let next = target.resolve(1);
-                            self.hub.leave();
-                            self.hub_open = next == 1;
-                            self.settings_open = next == 2;
-                            self.settings_page = settings::ROOT;
-                            self.settings_row = 0;
-                        } else {
+                        let ps = self.prefs.effective_interface() == 3;
+                        if self.hub.pause_page {
+                            let g = Geometry::for_session(w, h, true);
                             let (hx, hy) = g.point(px, py);
-                            let ps = self.prefs.effective_interface() == 3;
-                            if self.hub.click(hx, hy, &self.progress, ps, true) == Outcome::Back {
+                            if let Some(row) = self.hub.pause_settings_click(hx, hy) {
+                                let before = self.prefs;
+                                match row {
+                                    0..=5 => {
+                                        self.capture_settings = row / 2;
+                                        if row % 2 == 0 {
+                                            self.pad_capture =
+                                                Some((Instant::now(), PadCapture::default()));
+                                            self.hub.remap_text = Some(
+                                                tr("Press buttons...", "Pressione os botões...")
+                                                    .into(),
+                                            );
+                                        } else {
+                                            self.capture = Some((Instant::now(), false, None));
+                                            self.hub.remap_text = Some(
+                                                tr("Press keys...", "Pressione as teclas...").into(),
+                                            );
+                                        }
+                                        self.capture_error = false;
+                                    }
+                                    7 | 8 => self.apply_pause_setting(row, 1),
+                                    6 | 10..=13 | 15 | 16 => {
+                                        let dir = if hx < 959.0 { -1 } else { 1 };
+                                        self.apply_pause_setting(row, dir);
+                                    }
+                                    9 => {
+                                        let dir = if hx < 742.5 { -1 } else { 1 };
+                                        self.apply_pause_setting(row, dir);
+                                    }
+                                    14 => {
+                                        if self.toast.is_none() && self.queue.is_empty() {
+                                            self.queue.push_back((0, true));
+                                        }
+                                    }
+                                    17 => self.apply_setting(3, settings::FOLDER_ROW, 1),
+                                    _ => {}
+                                }
+                                if self.prefs != before {
+                                    self.prefs_saved = self.prefs.save();
+                                    if before.notifications && !self.prefs.notifications {
+                                        self.queue.clear();
+                                        self.toast = None;
+                                        send_audio(AudioCmd::Stop);
+                                    } else if !self.prefs.sound || self.prefs.volume == 0 {
+                                        send_audio(AudioCmd::Stop);
+                                    }
+                                }
+                            } else if self.hub.click(hx, hy, &self.progress, ps, true)
+                                == Outcome::Back
+                            {
                                 self.hub_open = false;
                                 self.hub.leave();
                                 self.list_open = false;
+                            }
+                        } else {
+                            let g = Geometry::new(w, h);
+                            let (base, _) = drawer_geometry(w, h);
+                            let nav_s = base * self.prefs.scale_pct() as f32 / 100.0;
+                            if let Some(target) = nav_hit(g, nav_s, &self.prefs, false, px, py) {
+                                let next = target.resolve(1);
+                                self.hub.leave();
+                                self.hub_open = next == 1;
+                                self.settings_open = next == 2;
+                                self.settings_page = settings::ROOT;
+                                self.settings_row = 0;
+                            } else {
+                                let (hx, hy) = g.point(px, py);
+                                if self.hub.click(hx, hy, &self.progress, ps, true) == Outcome::Back
+                                {
+                                    self.hub_open = false;
+                                    self.hub.leave();
+                                    self.list_open = false;
+                                }
                             }
                         }
                     } else {
@@ -1608,21 +1663,6 @@ fn fill_rect(ov: &Overlay, x: f32, y: f32, w: f32, h: f32, r: f32, fill: &Fill, 
     }
 }
 
-fn ensure_icon(state: &mut AppState, ov: &Overlay, id: usize) -> Option<u64> {
-    if id >= COUNT || !ov.has_v25() {
-        return None;
-    }
-    let key = ICON_KEY_BASE + id as u64;
-    if !state.icons_loaded[id] {
-        if ov.load_memory_image(key, &state.icons_raw[id]).is_some() {
-            state.icons_loaded[id] = true;
-        } else {
-            return None;
-        }
-    }
-    Some(key)
-}
-
 /// Maps punctuation and symbol glyphs absent from PengVIn's HUD font atlas
 /// (printable ASCII plus `°`, `µ`, `·`, `×`, `–`) to readable supported equivalents.
 fn sanitize_hud_text(text: &str) -> Cow<'_, str> {
@@ -1659,25 +1699,6 @@ fn sanitize_hud_text(text: &str) -> Cow<'_, str> {
         }
     }
     Cow::Owned(out)
-}
-
-fn draw_chevron(
-    ov: &Overlay,
-    cx: f32,
-    cy: f32,
-    half_w: f32,
-    half_h: f32,
-    point_right: bool,
-    col: [f32; 4],
-    thickness: f32,
-) {
-    let (tip_x, tail_x) = if point_right {
-        (cx + half_w, cx - half_w)
-    } else {
-        (cx - half_w, cx + half_w)
-    };
-    ov.draw_line(tail_x, cy - half_h, tip_x, cy, col, thickness);
-    ov.draw_line(tip_x, cy, tail_x, cy + half_h, col, thickness);
 }
 
 fn draw_text_fit(
@@ -1959,750 +1980,6 @@ fn render_shared_overlay(g: &mut AppState, ov: &Overlay) {
             }
         }
     }
-}
-
-fn draw_toast(state: &mut AppState, ov: &Overlay) {
-    let Some(t) = state.toast.as_ref() else {
-        return;
-    };
-    let elapsed = t.started.elapsed().as_secs_f32();
-    let linear = if elapsed < TOAST_IN {
-        elapsed / TOAST_IN
-    } else if elapsed < TOAST_IN + t.hold {
-        1.0
-    } else {
-        1.0 - (elapsed - TOAST_IN - t.hold) / TOAST_OUT
-    };
-    let v = linear.clamp(0.0, 1.0);
-    let a = v * v * (3.0 - 2.0 * v);
-    if a <= 0.01 {
-        return;
-    }
-
-    let id = t.id;
-    let preview = t.preview;
-    let style = t
-        .variant
-        .as_deref()
-        .map(|var| {
-            if var.starts_with("xbox-") {
-                2
-            } else if var.starts_with("ps4-") {
-                3
-            } else {
-                4
-            }
-        })
-        .unwrap_or(1);
-
-    let (cw, ch) = (ov.width, ov.height);
-    let s = fit_scale(cw, ch, TOAST_W, TOAST_H);
-    let tw = TOAST_W * s;
-    let th = TOAST_H * s;
-    let margin = 24.0 * s;
-
-    let panel_w = if state.list_open && !state.hub_open {
-        let (base, _) = drawer_geometry(cw, ch);
-        PANEL_W * base * state.prefs.scale_pct() as f32 / 100.0
-    } else {
-        0.0
-    };
-    let (ax0, ax1) = if state.prefs.right_side {
-        (0.0, (cw - panel_w).max(0.0))
-    } else {
-        (panel_w, cw)
-    };
-    let corner = state.prefs.corner_for(style);
-    let tx = match corner {
-        settings::Corner::TopRight | settings::Corner::BottomRight => (ax1 - tw - margin).max(ax0),
-        settings::Corner::TopCenter | settings::Corner::BottomCenter => {
-            ax0 + ((ax1 - ax0 - tw) * 0.5).max(0.0)
-        }
-        settings::Corner::TopLeft | settings::Corner::BottomLeft => ax0 + margin,
-    };
-    let ty = match corner {
-        settings::Corner::BottomRight
-        | settings::Corner::BottomLeft
-        | settings::Corner::BottomCenter => (ch - th - margin).max(0.0),
-        _ => margin,
-    };
-
-    let theme = state.themes.theme().clone();
-    let tt = &theme.toast;
-    let (name, score, how) = locale::entry(id);
-    let label = if preview {
-        tr("Notification preview", "Notificação de teste")
-    } else {
-        locale::text(locale::Word::Unlocked)
-    };
-
-    fill_rect(ov, tx, ty, tw, th, tt.radius * s, &tt.background, a);
-    ov.draw_outline(tx, ty, tw, th, rgba_f(tt.accent, a * 0.65), tt.radius * s, (1.5 * s).max(1.0));
-
-    if let Some(key) = ensure_icon(state, ov, id) {
-        ov.draw_memory_image(
-            key,
-            tx + 14.0 * s,
-            ty + 17.0 * s,
-            58.0 * s,
-            58.0 * s,
-            [1.0, 1.0, 1.0, a],
-        );
-    } else {
-        ov.draw_circle(tx + 43.0 * s, ty + 46.0 * s, 24.0 * s, rgba_f(tt.accent, a), 0.0);
-    }
-
-    draw_text_fit(
-        ov,
-        label,
-        tx + 84.0 * s,
-        ty + 9.0 * s,
-        252.0 * s,
-        19.0 * s,
-        12.0 * s,
-        rgba_f(tt.label, a),
-        0,
-    );
-    let points = format!("{score} G");
-    draw_text_fit(
-        ov,
-        &points,
-        tx + 341.0 * s,
-        ty + 9.0 * s,
-        65.0 * s,
-        19.0 * s,
-        13.0 * s,
-        rgba_f(tt.score, a),
-        2,
-    );
-    draw_text_fit(
-        ov,
-        &name,
-        tx + 84.0 * s,
-        ty + 29.0 * s,
-        322.0 * s,
-        25.0 * s,
-        18.0 * s,
-        rgba_f(tt.title, a),
-        0,
-    );
-    draw_text_fit(
-        ov,
-        &how,
-        tx + 84.0 * s,
-        ty + 55.0 * s,
-        322.0 * s,
-        28.0 * s,
-        12.0 * s,
-        rgba_f(tt.text, a),
-        0,
-    );
-}
-
-fn ensure_trophy_canvas(state: &mut AppState, ov: &Overlay) -> Option<u32> {
-    if let Some(id) = state.trophy_canvas {
-        return (id != 0).then_some(id);
-    }
-    let id = unsafe { (ov.canvas_create)(ov.ctx, 96, 96) };
-    if id == 0 {
-        state.trophy_canvas = Some(0);
-        return None;
-    }
-    let mask = &crate::draw::dashboard::ICON_MASKS
-        [crate::draw::dashboard::TROPHY * 2 * 96 * 96..(crate::draw::dashboard::TROPHY * 2 + 1) * 96 * 96];
-    let mut rgba = Vec::with_capacity(96 * 96 * 4);
-    for &a in mask {
-        rgba.extend_from_slice(&[255, 255, 255, a]);
-    }
-    let ok = unsafe { (ov.canvas_update)(ov.ctx, id, rgba.as_ptr(), rgba.len(), 96 * 4) };
-    if ok != 0 {
-        state.trophy_canvas = Some(id);
-        Some(id)
-    } else {
-        unsafe { (ov.canvas_destroy)(ov.ctx, id) };
-        state.trophy_canvas = Some(0);
-        None
-    }
-}
-
-fn draw_nav_strip(
-    state: &mut AppState,
-    ov: &Overlay,
-    ox: f32,
-    s: f32,
-    controller: bool,
-    prefs: &Preferences,
-    active_tab: usize,
-    theme: &Theme,
-    alpha: f32,
-) {
-    let t = &theme.panel;
-    let (_l, ll, _r, rl) = nav_items(prefs, controller);
-    let (lw, rw) = nav_widths(prefs, controller);
-    ov.draw_rect(
-        ox + 16.0 * s,
-        12.0 * s,
-        lw * s,
-        21.0 * s,
-        rgba_f(t.keycap, alpha),
-        3.0 * s,
-    );
-    draw_text_fit(
-        ov,
-        &ll,
-        ox + 18.0 * s,
-        12.0 * s,
-        (lw - 4.0) * s,
-        21.0 * s,
-        10.0 * s,
-        rgba_f(t.keycap_text, alpha),
-        1,
-    );
-    let start = ox + (16.0 + lw + 5.0) * s;
-    let trophy_id = ensure_trophy_canvas(state, ov);
-    for i in 0..3 {
-        let x = start + i as f32 * 47.0 * s;
-        let active = i == active_tab;
-        let (bg, fg) = if active {
-            (t.tab_active, t.tab_active_text)
-        } else {
-            (t.tab, t.tab_text)
-        };
-        let col = rgba_f(fg, alpha);
-        ov.draw_outline(x, 10.0 * s, 42.0 * s, 25.0 * s, rgba_f(t.tab_edge, alpha), 0.0, s.max(1.0));
-        ov.draw_rect(x + s, 11.0 * s, 40.0 * s, 23.0 * s, rgba_f(bg, alpha), 0.0);
-        match i {
-            0 => {
-                let sz = 21.0 * s;
-                let tx = x + 21.0 * s - sz * 0.5;
-                let ty = 22.5 * s - sz * 0.5;
-                if let Some(cid) = trophy_id {
-                    unsafe {
-                        (ov.canvas_draw)(ov.ctx, cid, tx, ty, sz, sz, col[0], col[1], col[2], col[3]);
-                    }
-                } else {
-                    ov.draw_circle(x + 21.0 * s, 22.5 * s, 6.0 * s, col, (1.5 * s).max(1.0));
-                }
-            }
-            1 => {
-                for dy in [0.0f32, 5.0, 10.0] {
-                    ov.draw_rect(x + 12.0 * s, (16.5 + dy) * s, 3.0 * s, 2.0 * s, col, s);
-                    ov.draw_rect(x + 18.0 * s, (16.5 + dy) * s, 12.0 * s, 2.0 * s, col, s);
-                }
-            }
-            _ => {
-                let (cx, cy) = (x + 21.0 * s, 22.5 * s);
-                let r_ring = 4.6 * s;
-                let r_in = 5.4 * s;
-                let r_out = 7.4 * s;
-                let stroke = (1.6 * s).max(1.2);
-                ov.draw_circle(cx, cy, r_ring, col, stroke);
-                for k in 0..8 {
-                    let ang = k as f32 * std::f32::consts::FRAC_PI_4;
-                    let (sin, cos) = ang.sin_cos();
-                    ov.draw_line(
-                        cx + cos * r_in,
-                        cy + sin * r_in,
-                        cx + cos * r_out,
-                        cy + sin * r_out,
-                        col,
-                        stroke,
-                    );
-                }
-            }
-        }
-    }
-    let rx = start + 141.0 * s;
-    ov.draw_rect(rx, 12.0 * s, rw * s, 21.0 * s, rgba_f(t.keycap, alpha), 3.0 * s);
-    draw_text_fit(
-        ov,
-        &rl,
-        rx + 2.0 * s,
-        12.0 * s,
-        (rw - 4.0) * s,
-        21.0 * s,
-        10.0 * s,
-        rgba_f(t.keycap_text, alpha),
-        1,
-    );
-}
-
-fn draw_sidebar_list(state: &mut AppState, ov: &Overlay) {
-    let (cw, ch) = (ov.width, ov.height);
-    let (base, _) = drawer_geometry(cw, ch);
-    let s = base * state.prefs.scale_pct() as f32 / 100.0;
-    let pw = PANEL_W * s;
-    let ox = if state.prefs.right_side { (cw - pw).max(0.0) } else { 0.0 };
-    let alpha = state.prefs.opacity_pct() as f32 / 100.0;
-    let theme = state.themes.theme().clone();
-    let t = &theme.panel;
-
-    fill_rect(ov, ox, 0.0, pw, ch, 0.0, &t.background, alpha);
-    let edge_x = if state.prefs.right_side { ox } else { ox + (PANEL_W - 1.0) * s };
-    ov.draw_rect(edge_x, 0.0, s.max(1.0), ch, rgba_f(t.edge, alpha), 0.0);
-
-    let controller_hint = state.controller_hint;
-    let prefs = state.prefs;
-    draw_nav_strip(state, ov, ox, s, controller_hint, &prefs, 0, &theme, alpha);
-
-    let ps = state.prefs.effective_interface() == 3;
-    let (n, score) = state.progress.unlocked();
-    let heading = if ps {
-        new_text("Trophies", "Troféus")
-    } else {
-        locale::text(locale::Word::Title)
-    };
-    draw_text_fit(ov, heading, ox + 16.0 * s, 56.0 * s, 312.0 * s, 30.0 * s, 22.0 * s, rgba_f(t.title, alpha), 0);
-
-    let summary = if ps {
-        format!("{n} / {}", LIST.len())
-    } else {
-        format!("{score} / {} G · {n}/{}", crate::data::total_score(), LIST.len())
-    };
-    draw_text_fit(ov, &summary, ox + 16.0 * s, 96.0 * s, 312.0 * s, 22.0 * s, 13.0 * s, rgba_f(t.muted, alpha), 0);
-
-    ov.draw_rect(ox + 16.0 * s, 140.0 * s, 312.0 * s, 3.0 * s, rgba_f(t.track, alpha), 1.5 * s);
-    if n > 0 {
-        ov.draw_rect(
-            ox + 16.0 * s,
-            140.0 * s,
-            312.0 * s * n as f32 / LIST.len() as f32,
-            3.0 * s,
-            rgba_f(t.accent, alpha),
-            1.5 * s,
-        );
-    }
-    ov.draw_rect(ox + 124.0 * s, 150.0 * s, 204.0 * s, 26.0 * s, rgba_f(t.tab, alpha), 4.0 * s);
-    let hub_btn = if state.controller_hint {
-        if ps { tr("× · View all", "× · Ver todos") } else { tr("A · View all", "A · Ver todas") }
-    } else {
-        tr("Enter · View all", "Enter · Ver todas")
-    };
-    draw_text_fit(ov, hub_btn, ox + 130.0 * s, 151.0 * s, 192.0 * s, 24.0 * s, 12.0 * s, rgba_f(t.text, alpha), 1);
-
-    let page = state.list_page.min(pages().saturating_sub(1));
-    let row_top = 186.0;
-    let row_h = 68.0;
-    for slot in 0..PER_PAGE {
-        let i = page * PER_PAGE + slot;
-        if i >= LIST.len() {
-            break;
-        }
-        let (name, pts, how) = locale::entry(i);
-        let e = state.progress.items[i];
-        let is_done = e.unlocked_at != 0;
-        let y = (row_top + slot as f32 * row_h) * s;
-        if y + row_h * s > ch - 46.0 * s {
-            break;
-        }
-        let (ix, iy, sz) = (ox + 16.0 * s, y + 8.0 * s, 34.0 * s);
-        if let Some(key) = ensure_icon(state, ov, i) {
-            let tint = if is_done {
-                [1.0, 1.0, 1.0, alpha]
-            } else {
-                [0.45, 0.45, 0.45, alpha * 0.65]
-            };
-            ov.draw_memory_image(key, ix, iy, sz, sz, tint);
-        }
-        if is_done {
-            ov.draw_circle(ox + 47.0 * s, y + 40.0 * s, 5.5 * s, rgba_f(t.accent, alpha), 0.0);
-        }
-        draw_text_fit(ov, &name, ox + 62.0 * s, y + 4.0 * s, 210.0 * s, 21.0 * s, 14.0 * s, rgba_f(t.text, alpha), 0);
-        let pts_str = if ps {
-            grade_name(trophy_grade(pts)).to_owned()
-        } else {
-            format!("{pts} G")
-        };
-        let pts_col = if is_done { t.accent_text } else { t.muted };
-        draw_text_fit(ov, &pts_str, ox + 275.0 * s, y + 4.0 * s, 53.0 * s, 21.0 * s, 12.0 * s, rgba_f(pts_col, alpha), 2);
-        draw_text_fit(ov, &how, ox + 62.0 * s, y + 26.0 * s, 266.0 * s, 24.0 * s, 11.5 * s, rgba_f(t.muted, alpha), 0);
-
-        let pct = if is_done { 100 } else { e.pct.min(100) };
-        let bar_w = if pct > 0 && !is_done { 220.0 } else { 266.0 };
-        ov.draw_rect(ox + 62.0 * s, y + 59.0 * s, bar_w * s, 2.0 * s, rgba_f(t.track, alpha), s);
-        if pct > 0 {
-            ov.draw_rect(ox + 62.0 * s, y + 59.0 * s, bar_w * s * pct as f32 / 100.0, 2.0 * s, rgba_f(t.accent, alpha), s);
-        }
-        if pct > 0 && !is_done {
-            draw_text_fit(ov, &format!("{pct}%"), ox + 284.0 * s, y + 53.0 * s, 44.0 * s, 14.0 * s, 10.5 * s, rgba_f(t.muted, alpha), 2);
-        }
-    }
-
-    let fy = ch - 42.0 * s;
-    ov.draw_rect(ox + 16.0 * s, fy, 312.0 * s, s.max(1.0), rgba_f(t.divider, alpha), 0.0);
-    draw_text_fit(
-        ov,
-        &format!("{} / {}", page + 1, pages()),
-        ox + 16.0 * s,
-        fy + 9.0 * s,
-        312.0 * s,
-        26.0 * s,
-        14.0 * s,
-        rgba_f(t.text, alpha),
-        1,
-    );
-}
-
-fn draw_sidebar_settings(state: &mut AppState, ov: &Overlay) {
-    let (cw, ch) = (ov.width, ov.height);
-    let (base, _) = drawer_geometry(cw, ch);
-    let s = base * state.prefs.scale_pct() as f32 / 100.0;
-    let pw = PANEL_W * s;
-    let ox = if state.prefs.right_side { (cw - pw).max(0.0) } else { 0.0 };
-    let alpha = state.prefs.opacity_pct() as f32 / 100.0;
-    let theme = state.themes.theme().clone();
-    let t = &theme.panel;
-
-    fill_rect(ov, ox, 0.0, pw, ch, 0.0, &t.background, alpha);
-    let edge_x = if state.prefs.right_side { ox } else { ox + (PANEL_W - 1.0) * s };
-    ov.draw_rect(edge_x, 0.0, s.max(1.0), ch, rgba_f(t.edge, alpha), 0.0);
-    let controller_hint = state.controller_hint;
-    let prefs = state.prefs;
-    draw_nav_strip(state, ov, ox, s, controller_hint, &prefs, 2, &theme, alpha);
-
-    let page = state.settings_page;
-    draw_text_fit(ov, settings::title(page), ox + 16.0 * s, 62.0 * s, 312.0 * s, 31.0 * s, 22.0 * s, rgba_f(t.title, alpha), 0);
-    ov.draw_rect(ox + 16.0 * s, 108.0 * s, 312.0 * s, s.max(1.0), rgba_f(t.divider, alpha), 0.0);
-
-    let p = state.prefs;
-    let on = |b: bool| if b { tr("On", "Ativado") } else { tr("Off", "Desativado") };
-    let reset = (tr("Reset to defaults", "Restaurar padrões"), String::new(), tr("Restore original settings", "Voltar aos valores originais").to_owned());
-    let themes = ThemeRow {
-        name: &theme.name,
-        file: state.themes.name(),
-        folder_error: state.theme_folder_error,
-    };
-    let entries: Vec<(&str, String, String)> = if page == settings::ROOT {
-        vec![
-            (tr("Controls", "Controles"), String::new(), tr("Overlay shortcuts and prompts", "Atalhos do painel e ícones").into()),
-            (tr("Notifications", "Notificações"), String::new(), tr("Alerts, sound and position", "Alertas, som e posição").into()),
-            (tr("Interface", "Interface"), String::new(), tr("Scale, opacity, side and theme", "Escala, opacidade, lado e tema").into()),
-        ]
-    } else {
-        match page {
-            1 => vec![
-                (tr("Controller", "Controle"), button_label(p.controller, p.ps_icons()), String::new()),
-                (tr("Keyboard", "Teclado"), settings::shortcut_name(p.shortcut), String::new()),
-                (tr("Controller", "Controle"), button_label(p.achievements_pad, p.ps_icons()), String::new()),
-                (tr("Keyboard", "Teclado"), settings::shortcut_name(p.achievements_key), String::new()),
-                (tr("Controller", "Controle"), button_label(p.settings_pad, p.ps_icons()), String::new()),
-                (tr("Keyboard", "Teclado"), settings::shortcut_name(p.settings_key), String::new()),
-                (new_text("Controller icons", "Ícones do controle"), p.prompt_label().into(), new_text("Auto, Xbox or PlayStation", "Automático, Xbox ou PlayStation").into()),
-                reset,
-            ],
-            2 => vec![
-                (tr("Achievement alerts", "Alertas de conquista"), on(p.notifications).into(), tr("Show unlock notifications", "Exibir avisos ao desbloquear").into()),
-                (tr("Notification sound", "Som de notificação"), on(p.sound).into(), tr("Play the achievement chime", "Reproduzir som de conquista").into()),
-                (tr("Volume", "Volume"), format!("{}%", p.volume_pct()), tr("Notification audio", "Áudio das notificações").into()),
-                (tr("Test notification", "Testar notificação"), String::new(), tr("Preview the current sound and alert", "Prévia do aviso e som atuais").into()),
-                (tr("Notification position", "Posição da notificação"), p.position_label().into(), tr("Corner of the game window", "Canto da janela do jogo").into()),
-                (tr("Notification duration", "Duração da notificação"), format!("{:.1} s", p.notification_seconds()), tr("Time on screen", "Tempo na tela").into()),
-                (new_text("Notification style", "Estilo da notificação"), p.notification_label().into(), new_text("Console style for unlocks and previews", "Estilo para conquistas e prévias").into()),
-                (new_text("Test variant", "Tipo de teste"), p.preview_label().into(), new_text("Select a native test animation", "Selecione uma animação nativa").into()),
-                reset,
-            ],
-            _ => vec![
-                (tr("Interface scale", "Escala da interface"), format!("{}%", p.scale_pct()), tr("Relative to the game window", "Relativa à janela do jogo").into()),
-                (tr("Panel opacity", "Opacidade do painel"), format!("{}%", p.opacity_pct()), tr("Sidebar transparency", "Transparência da barra lateral").into()),
-                (tr("Panel side", "Lado do painel"), if p.right_side { tr("Right", "Direita") } else { tr("Left", "Esquerda") }.into(), tr("Edge of the game window", "Borda da janela do jogo").into()),
-                (tr("Theme", "Tema"), themes.name.to_owned(), themes.file.map(|n| format!("{n}.ini")).unwrap_or_else(|| tr("Built-in theme", "Tema padrão").into())),
-                (tr("Open themes folder", "Abrir pasta themes"), String::new(), tr("Themes stored in data_dir/themes", "Temas em data_dir/themes").into()),
-                (new_text("Interface style", "Estilo da interface"), p.interface_label().into(), new_text("Gamerscore or local trophies", "Gamerscore ou troféus locais").into()),
-                reset,
-            ],
-        }
-    };
-
-    for (i, (name, value, desc)) in entries.iter().enumerate() {
-        let y = settings::row_top(page, i) * s;
-        let sel = i == state.settings_row;
-        let (fg, muted) = if sel {
-            (t.selection_text, t.selection_muted)
-        } else {
-            (t.text, t.muted)
-        };
-        let binding = page == 1 && i < 6;
-        if binding {
-            if i % 2 == 0 {
-                let group = [
-                    tr("Open / close overlay", "Abrir / fechar painel"),
-                    tr("Go to achievements", "Acessar conquistas"),
-                    tr("Go to settings", "Acessar configurações"),
-                ][i / 2];
-                draw_text_fit(ov, group, ox + 16.0 * s, y - 24.0 * s, 312.0 * s, 22.0 * s, 14.0 * s, rgba_f(t.text, alpha), 0);
-            }
-            if sel {
-                fill_rect(ov, ox + 8.0 * s, y, 328.0 * s, 36.0 * s, t.selection_radius * s, &t.selection, alpha);
-            }
-            draw_text_fit(ov, name, ox + 22.0 * s, y + 5.0 * s, 103.0 * s, 26.0 * s, 13.0 * s, rgba_f(muted, alpha), 0);
-            let target = i / 2 == state.capture_settings;
-            let capturing = target && (if i % 2 == 0 { state.pad_capture.is_some() } else { state.capture.is_some() });
-            let display = if !capturing {
-                value.clone()
-            } else if i % 2 == 0 {
-                match state.pad_capture.map(|(_, c)| c.pending) {
-                    Some(0) => tr("Press buttons...", "Pressione os botões...").into(),
-                    Some(mask) => button_label(mask, p.ps_icons()),
-                    None => value.clone(),
-                }
-            } else {
-                match state.capture.map(|(_, _, pending)| pending) {
-                    Some(Some(code)) => settings::shortcut_name(code),
-                    Some(None) => tr("Press keys...", "Pressione as teclas...").into(),
-                    None => value.clone(),
-                }
-            };
-            draw_text_fit(ov, &display, ox + 126.0 * s, y + 5.0 * s, 174.0 * s, 26.0 * s, 12.5 * s, rgba_f(fg, alpha), 2);
-            if i % 2 == 1 {
-                ov.draw_rect(ox + 16.0 * s, y + 38.0 * s, 312.0 * s, s.max(1.0), rgba_f(t.divider, alpha), 0.0);
-            }
-            continue;
-        }
-        if sel {
-            fill_rect(ov, ox + 8.0 * s, y, 328.0 * s, 62.0 * s, t.selection_radius * s, &t.selection, alpha);
-        }
-        draw_text_fit(ov, name, ox + 16.0 * s, y + 5.0 * s, 180.0 * s, 23.0 * s, 14.5 * s, rgba_f(fg, alpha), 0);
-        if value.is_empty() {
-            draw_chevron(
-                ov,
-                ox + 315.0 * s,
-                y + 24.0 * s,
-                3.5 * s,
-                6.0 * s,
-                true,
-                rgba_f(muted, alpha),
-                (1.6 * s).max(1.2),
-            );
-        } else {
-            let ax = settings::value_arrow_x(page, i);
-            let arrow_col = rgba_f(muted, alpha);
-            let arrow_stroke = (1.5 * s).max(1.1);
-            draw_chevron(
-                ov,
-                ox + (ax + 10.0) * s,
-                y + 16.5 * s,
-                2.8 * s,
-                4.8 * s,
-                false,
-                arrow_col,
-                arrow_stroke,
-            );
-            draw_text_fit(ov, value, ox + (ax + 20.0) * s, y + 5.0 * s, (285.0 - ax) * s, 23.0 * s, 13.5 * s, rgba_f(fg, alpha), 1);
-            draw_chevron(
-                ov,
-                ox + 316.5 * s,
-                y + 16.5 * s,
-                2.8 * s,
-                4.8 * s,
-                true,
-                arrow_col,
-                arrow_stroke,
-            );
-        }
-        draw_text_fit(ov, desc, ox + 16.0 * s, y + 31.0 * s, 312.0 * s, 28.0 * s, 11.5 * s, rgba_f(muted, alpha), 0);
-        ov.draw_rect(ox + 16.0 * s, y + 62.0 * s, 312.0 * s, s.max(1.0), rgba_f(t.divider, alpha), 0.0);
-    }
-}
-
-fn draw_hub(state: &mut AppState, ov: &Overlay) {
-    let (cw, ch) = (ov.width, ov.height);
-    let g = Geometry::new(cw, ch);
-    let (base, _) = drawer_geometry(cw, ch);
-    let nav_s = base * state.prefs.scale_pct() as f32 / 100.0;
-    let alpha = state.prefs.opacity_pct() as f32 / 100.0;
-    let theme = state.themes.theme().clone();
-    let t = &theme.panel;
-
-    fill_rect(ov, 0.0, 0.0, cw, ch, 0.0, &t.background, alpha);
-
-    let ns = nav_scale_for(g, nav_s);
-    let nx = nav_offset(g, ns);
-    let controller_hint = state.controller_hint;
-    let prefs = state.prefs;
-    draw_nav_strip(state, ov, nx * ns, ns, controller_hint, &prefs, 1, &theme, alpha);
-
-    let ps = state.prefs.effective_interface() == 3;
-    let dy = if ps { 62.0 } else { 0.0 };
-    let hx = |x: f32| g.x + x * g.s;
-    let hy = |y: f32| g.y + y * g.s;
-    let hs = |v: f32| v * g.s;
-
-    draw_text_fit(ov, "Grand Theft Auto VI", hx(HUB_LEFT), hy(100.0), hs(700.0), hs(24.0), hs(13.0), rgba_f(t.muted, alpha), 0);
-    draw_text_fit(ov, title(ps), hx(HUB_LEFT), hy(123.0), hs(830.0), hs(54.0), hs(34.0), rgba_f(t.title, alpha), 0);
-
-    let (n, score) = state.progress.unlocked();
-    let earned = n + usize::from(ps && n == LIST.len());
-    let total = LIST.len() + usize::from(ps);
-    let played = state.hub.playtime_display();
-
-    if ps {
-        draw_text_fit(ov, &format!("{earned} / {total}"), hx(HUB_LEFT), hy(199.0), hs(170.0), hs(31.0), hs(22.0), rgba_f(t.text, alpha), 0);
-        draw_text_fit(ov, tr("Unlocked", "Desbloqueados"), hx(HUB_LEFT), hy(229.0), hs(170.0), hs(20.0), hs(12.0), rgba_f(t.muted, alpha), 0);
-        if let Some(ref text) = played {
-            draw_text_fit(ov, text, hx(HUB_LEFT + 190.0), hy(199.0), hs(160.0), hs(31.0), hs(22.0), rgba_f(t.text, alpha), 0);
-            draw_text_fit(ov, tr("Time played", "Tempo jogado"), hx(HUB_LEFT + 190.0), hy(229.0), hs(160.0), hs(20.0), hs(12.0), rgba_f(t.muted, alpha), 0);
-        }
-    } else {
-        draw_text_fit(ov, &format!("{score} / {}", crate::data::total_score()), hx(HUB_LEFT), hy(199.0), hs(165.0), hs(31.0), hs(22.0), rgba_f(t.text, alpha), 0);
-        draw_text_fit(ov, "Gamerscore", hx(HUB_LEFT), hy(229.0), hs(165.0), hs(20.0), hs(12.0), rgba_f(t.muted, alpha), 0);
-        draw_text_fit(ov, &format!("{n} / {}", LIST.len()), hx(HUB_LEFT + 176.0), hy(199.0), hs(155.0), hs(31.0), hs(22.0), rgba_f(t.text, alpha), 0);
-        draw_text_fit(ov, tr("Unlocked", "Desbloqueadas"), hx(HUB_LEFT + 176.0), hy(229.0), hs(155.0), hs(20.0), hs(12.0), rgba_f(t.muted, alpha), 0);
-        if let Some(ref text) = played {
-            draw_text_fit(ov, text, hx(HUB_LEFT + 344.0), hy(199.0), hs(160.0), hs(31.0), hs(22.0), rgba_f(t.text, alpha), 0);
-            draw_text_fit(ov, tr("Time played", "Tempo jogado"), hx(HUB_LEFT + 344.0), hy(229.0), hs(160.0), hs(20.0), hs(12.0), rgba_f(t.muted, alpha), 0);
-        }
-    }
-
-    let fraction = earned as f32 / total as f32;
-    ov.draw_rect(hx(HUB_LEFT), hy(275.0 + dy), hs(824.0), hs(4.0), rgba_f(t.track, alpha), hs(2.0));
-    if earned > 0 {
-        ov.draw_rect(hx(HUB_LEFT), hy(275.0 + dy), hs(824.0 * fraction), hs(4.0), rgba_f(t.accent, alpha), hs(2.0));
-    }
-    draw_text_fit(ov, &format!("{:.0}%", fraction * 100.0), hx(940.0), hy(262.0 + dy), hs(48.0), hs(30.0), hs(13.0), rgba_f(t.accent, alpha), 2);
-
-    // Filter tabs & search/sort
-    let tabs = [
-        (Filter::All, 100.0, 58.0, if ps { tr("All", "Todos") } else { tr("All", "Todas") }),
-        (Filter::Done, 166.0, 126.0, if ps { tr("Unlocked", "Desbloqueados") } else { tr("Unlocked", "Desbloqueadas") }),
-        (Filter::Locked, 300.0, 113.0, if ps { tr("Locked", "Bloqueados") } else { tr("Locked", "Bloqueadas") }),
-        (Filter::Pinned, 421.0, 104.0, if ps { tr("Pinned", "Fixados") } else { tr("Pinned", "Fixadas") }),
-    ];
-    for (f, x, w, l) in tabs {
-        let active = state.hub.filter == f;
-        draw_text_fit(ov, l, hx(x), hy(318.0 + dy), hs(w), hs(50.0), hs(14.0), rgba_f(if active { t.text } else { t.muted }, alpha), 0);
-        if active {
-            ov.draw_rect(hx(x), hy(367.0 + dy), hs(w * 0.6), hs(2.0), rgba_f(t.accent, alpha), 0.0);
-        }
-    }
-
-    ov.draw_rect(hx(991.0), hy(322.0 + dy), hs(211.0), hs(34.0), rgba_f(t.tab, alpha), hs(4.0));
-    let q = if state.hub.query.is_empty() {
-        if ps { tr("Search trophy", "Buscar troféu") } else { tr("Search achievement", "Buscar conquista") }.to_owned()
-    } else {
-        state.hub.query.clone()
-    };
-    draw_text_fit(ov, &format!("{}{}", q, if state.hub.editing { " |" } else { "" }), hx(1001.0), hy(323.0 + dy), hs(192.0), hs(32.0), hs(12.0), rgba_f(if state.hub.editing { t.accent } else { t.muted }, alpha), 0);
-
-    ov.draw_rect(hx(1212.0), hy(322.0 + dy), hs(128.0), hs(34.0), rgba_f(t.tab, alpha), hs(4.0));
-    let order = match state.hub.sort {
-        Sort::Game => tr("Game order", "Ordem do jogo"),
-        Sort::Name => tr("Name (A-Z)", "Nome (A-Z)"),
-        Sort::Score => if ps { tr("Trophy type", "Tipo de troféu") } else { "Gamerscore" },
-    };
-    draw_text_fit(ov, order, hx(1220.0), hy(323.0 + dy), hs(112.0), hs(32.0), hs(12.0), rgba_f(t.muted, alpha), 0);
-    ov.draw_rect(hx(HUB_LEFT), hy(368.0 + dy), hs(1240.0), hs(1.0).max(1.0), rgba_f(t.divider, alpha), 0.0);
-
-    let top = state.hub.row_top(ps);
-    let items = state.hub.items(&state.progress, ps);
-    let per = state.hub.per_page(ps);
-    let pages_n = items.len().div_ceil(per).max(1);
-    let page = state.hub.page.min(pages_n - 1);
-    let sel = state.hub.selected.min(items.len().saturating_sub(page * per).min(per).saturating_sub(1));
-
-    for (slot, &id) in items.iter().skip(page * per).take(per).enumerate() {
-        let y = top + slot as f32 * 78.0;
-        let earned_row = done(&state.progress, id);
-        let (n_str, pts, d_str) = details(id);
-        let selected = slot == sel && state.hub.focus == Focus::Rows;
-        if selected {
-            fill_rect(ov, hx(HUB_LEFT), hy(y), hs(1240.0), hs(77.0), hs(t.selection_radius), &t.selection, alpha);
-        }
-        let row_fg = if selected { t.selection_text } else { t.text };
-        let row_muted = if selected { t.selection_muted } else { t.muted };
-        if id < COUNT {
-            if let Some(key) = ensure_icon(state, ov, id) {
-                let tint = if earned_row { [1.0, 1.0, 1.0, alpha] } else { [0.45, 0.45, 0.45, alpha * 0.65] };
-                ov.draw_memory_image(key, hx(HUB_LEFT + 4.0), hy(y + 15.0), hs(48.0), hs(48.0), tint);
-            }
-        }
-        draw_text_fit(ov, &n_str, hx(HUB_LEFT + 66.0), hy(y + 13.0), hs(850.0), hs(22.0), hs(15.0), rgba_f(row_fg, alpha), 0);
-        draw_text_fit(ov, &d_str, hx(HUB_LEFT + 66.0), hy(y + 37.0), hs(850.0), hs(22.0), hs(13.0), rgba_f(row_muted, alpha), 0);
-        let status = if earned_row {
-            if ps { tr("Unlocked", "Desbloqueado") } else { tr("Unlocked", "Desbloqueada") }
-        } else if ps {
-            tr("Locked", "Bloqueado")
-        } else {
-            tr("Locked", "Bloqueada")
-        };
-        let status_col = if earned_row { t.accent_text } else { row_muted };
-        draw_text_fit(ov, status, hx(1080.0), hy(y + 16.0), hs(120.0), hs(22.0), hs(12.0), rgba_f(status_col, alpha), 0);
-        if earned_row {
-            draw_text_fit(ov, &date_utc(observed(&state.progress, id)), hx(1080.0), hy(y + 42.0), hs(133.0), hs(16.0), hs(10.0), rgba_f(row_muted, alpha), 0);
-        }
-        let pts_label = if ps { grade_name(grade(id)).to_owned() } else { format!("{pts} G") };
-        draw_text_fit(ov, &pts_label, hx(1220.0), hy(y + 24.0), hs(80.0), hs(28.0), hs(13.0), rgba_f(if earned_row { t.accent_text } else { row_muted }, alpha), 2);
-        if state.hub.pins.contains(&id) {
-            ov.draw_circle(hx(1312.0), hy(y + 38.0), hs(5.0), rgba_f(t.accent, alpha), 0.0);
-        }
-        ov.draw_rect(hx(HUB_LEFT), hy(y + 77.0), hs(1240.0), hs(1.0).max(1.0), rgba_f(t.divider, alpha), 0.0);
-    }
-
-    draw_text_fit(ov, &format!("{} / {}", page + 1, pages_n), hx(660.0), hy(1020.0), hs(120.0), hs(40.0), hs(13.0), rgba_f(t.text, alpha), 1);
-
-    if !state.hub.editing {
-        let f_rect = match state.hub.focus {
-            Focus::Toolbar(i) => Some(toolbar_rect(i, ps)),
-            Focus::Pinned(i) => Some((HUB_LEFT + i as f32 * 626.0, 425.0 + dy, 614.0, 76.0)),
-            Focus::Footer(_) => Some((660.0, 1025.0, 120.0, 30.0)),
-            Focus::Rows => None,
-        };
-        if let Some((rx, ry, rw, rh)) = f_rect {
-            ov.draw_outline(hx(rx), hy(ry), hs(rw), hs(rh), rgba_f(t.accent, alpha), hs(4.0), hs(2.0).max(1.0));
-        }
-    } else {
-        draw_hub_keyboard(state, ov, g, t, ps, alpha);
-    }
-}
-
-fn draw_hub_keyboard(state: &AppState, ov: &Overlay, g: Geometry, t: &crate::theme::Panel, ps: bool, alpha: f32) {
-    let hx = |x: f32| g.x + x * g.s;
-    let hy = |y: f32| g.y + y * g.s;
-    let hs = |v: f32| v * g.s;
-    ov.draw_rect(0.0, 0.0, ov.width, ov.height, [0.0, 0.0, 0.0, 0.57 * alpha], 0.0);
-    let style = state.hub.keyboard_style;
-    let f = keyboard_frame(style);
-    let pal = keyboard_palette(t);
-    ov.draw_rect(hx(f.x), hy(f.y), hs(f.w), hs(f.h), rgba_f(pal.surface, alpha), hs(f.r));
-    ov.draw_outline(hx(f.x), hy(f.y), hs(f.w), hs(f.h), rgba_f(pal.edge, alpha), hs(f.r), hs(1.5).max(1.0));
-    let k_title = if ps { tr("Search trophies", "Buscar troféus") } else { tr("Search achievements", "Buscar conquistas") };
-    draw_text_fit(ov, k_title, hx(f.x + 22.0), hy(f.y + 11.0), hs(f.w - 44.0), hs(29.0), hs(19.0), rgba_f(key_readable(pal.surface, t.title), alpha), 0);
-    let field_y = f.y + 50.0;
-    let field_w = f.w - 44.0;
-    let fr = if style == KeyboardStyle::Ps4 { 1.0 } else { 7.0 };
-    ov.draw_rect(hx(f.x + 22.0), hy(field_y), hs(field_w), hs(46.0), rgba_f(pal.field, alpha), hs(fr));
-    ov.draw_outline(hx(f.x + 22.0), hy(field_y), hs(field_w), hs(46.0), rgba_f(pal.edge, alpha), hs(fr), 1.0);
-    let at = state.hub.cursor_byte();
-    let shown = format!("{}|{}", &state.hub.query[..at], &state.hub.query[at..]);
-    draw_text_fit(ov, &shown, hx(f.x + 37.0), hy(field_y), hs(field_w - 30.0), hs(46.0), hs(18.0), rgba_f(key_readable(pal.field, pal.fg), alpha), 0);
-
-    for (i, slot) in state.hub.slots().iter().enumerate() {
-        let selected = i == state.hub.keyboard_sel;
-        let special = !matches!(slot.key, crate::draw::dashboard::Key::Char(_));
-        let active_mode = matches!(slot.key, crate::draw::dashboard::Key::Shift) && state.hub.key_shift
-            || matches!(slot.key, crate::draw::dashboard::Key::Symbols) && state.hub.key_symbols
-            || matches!(slot.key, crate::draw::dashboard::Key::Accent) && state.hub.key_accents;
-        let fill = keyboard_key_fill(&pal, special, selected, active_mode);
-        let fg = key_readable(fill, pal.fg);
-        let border = if selected { keyboard_focus_edge(&pal, fill) } else { pal.edge };
-        let radius = match style { KeyboardStyle::Xbox => 7.0, KeyboardStyle::Ps4 => 2.0, KeyboardStyle::Ps5 => 11.0 };
-        ov.draw_rect(hx(slot.x), hy(slot.y), hs(slot.w), hs(slot.h), rgba_f(fill, alpha), hs(radius));
-        ov.draw_outline(hx(slot.x), hy(slot.y), hs(slot.w), hs(slot.h), rgba_f(border, alpha), hs(radius), if selected { hs(2.0).max(1.5) } else { 1.0 });
-        let lbl = key_label(slot.key, state.hub.key_shift, state.hub.key_symbols, state.hub.key_accents);
-        draw_text_fit(ov, &lbl, hx(slot.x + 3.0), hy(slot.y), hs(slot.w - 6.0), hs(slot.h), hs(if special { 13.0 } else { 19.0 }), rgba_f(fg, alpha), 1);
-    }
-    let (sel_btn, cancel_btn) = footer_buttons(style);
-    let fy = f.y + f.h - 36.0;
-    draw_text_fit(
-        ov,
-        &format!("{sel_btn} {}   {cancel_btn} {}", tr("Select", "Selecionar"), tr("Cancel", "Cancelar")),
-        hx(f.x + 24.0),
-        hy(fy),
-        hs(f.w - 48.0),
-        hs(24.0),
-        hs(13.0),
-        rgba_f(pal.muted, alpha),
-        0,
-    );
 }
 
 // --- PengVIn ABI v1.6 Callbacks ---
