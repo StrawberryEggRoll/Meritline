@@ -161,6 +161,8 @@ fn owner_label(mods: &[Image], ptr: usize) -> String {
 mod adaptive_capture;
 #[path="pause_lifecycle.rs"]
 mod pause_lifecycle;
+#[path="gdi_trophy.rs"]
+mod gdi_trophy;
 unsafe fn install_hooks() { adaptive_capture::run(); }
 
 #[cfg(test)]
@@ -176,7 +178,7 @@ mod image_tests {
 
 // ---- windows over the game ----
 
-static mut OURS: [usize; 2] = [0; 2];
+static mut OURS: [usize; 3] = [0; 3];
 static MOUSE_CLICK: AtomicUsize = AtomicUsize::new(0);
 static PAUSE_FOCUS_TARGET: AtomicUsize = AtomicUsize::new(0);
 #[link(name="user32")]
@@ -409,7 +411,9 @@ fn ui(rx: Receiver<(u32, u32)>) {
     unsafe { RegisterClassW(&wc) };
     let toast_win = new_window(&class, false);
     let list_win = new_window(&class, true);
-    unsafe { OURS = [toast_win as usize, list_win as usize] };
+    let trophy_win = new_window(&class, false);
+    unsafe { OURS = [toast_win as usize, list_win as usize, trophy_win as usize] };
+    let mut trophy = gdi_trophy::Trophy::new(trophy_win);
     log(&format!("overlay windows: toast={} list={}", !toast_win.is_null(), !list_win.is_null()));
 
     let path = state::file();
@@ -564,6 +568,7 @@ fn ui(rx: Receiver<(u32, u32)>) {
 
         let rect = client(game);
         let focused = !game.is_null() && unsafe { GetForegroundWindow() } == game;
+        trophy.tick(game, rect, focused, list_open);
         // Keep the native-pause session open while another application owns
         // focus. Suspend its presentation and input processing.
         let native_hidden=list_open&&native_pause_origin&&(!focused||rect.is_none());
@@ -647,6 +652,7 @@ fn ui(rx: Receiver<(u32, u32)>) {
         let mut apply:Option<(usize,usize,i32)>=None;
         let before_prefs=prefs;
         let mouse = MOUSE_CLICK.swap(0,Ordering::Relaxed);
+        let mouse = if input_lock::suppress_entry_mouse(){0}else{mouse};
         let hub_clicked=if focused&&list_open&&hub_open&&mouse!=0 {
             rect.map(|r|{let g=draw::dashboard::Geometry::for_session((r.right-r.left) as f32,(r.bottom-r.top) as f32,native_pause_origin);let n=mouse-1;{let (x,y)=g.point((n&0xffff) as f32,((n>>16)&0xffff) as f32); if native_pause_origin {g.pause_banner_point(x,y)}else{(x,y)}}})
         }else{None};
@@ -1167,7 +1173,7 @@ fn ui(rx: Receiver<(u32, u32)>) {
             }
         }
 
-        std::thread::sleep(Duration::from_millis(if toast.is_some() || pending_console.is_some() || web_clip.is_some() || list_open || capture.is_some() || pad_capture.is_some() || release_deadline.is_some() { 16 } else { 40 }));
+        std::thread::sleep(Duration::from_millis(if let Some(ms)=trophy.hover_sleep() { ms } else if trophy.active() || toast.is_some() || pending_console.is_some() || web_clip.is_some() || list_open || capture.is_some() || pad_capture.is_some() || release_deadline.is_some() { 16 } else { 40 }));
     }
 }
 

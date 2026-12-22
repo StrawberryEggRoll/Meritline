@@ -1,22 +1,36 @@
-//! Per-user settings in HKCU; no config files. V6 preserves earlier values for rollback.
+//! Per-user settings in HKCU on Windows, or `<mod>.ini` on Linux (PengVIn).
+#[cfg(windows)]
 use crate::win::{wide, HANDLE};
+#[cfg(windows)]
 use std::ffi::c_void;
+#[cfg(windows)]
 const HKCU: HANDLE = -2147483647isize as HANDLE;
+#[cfg(windows)]
 const PATH: &str = "Software\\Meritline";
+#[cfg(windows)]
 const VALUE: &str = "PreferencesV6";
+#[cfg(windows)]
 const V5_VALUE: &str = "PreferencesV5";
+#[cfg(windows)]
 const V4_VALUE: &str = "PreferencesV4";
+#[cfg(windows)]
 const V3_VALUE: &str = "PreferencesV3";
+#[cfg(windows)]
 const V2_VALUE: &str = "PreferencesV2";
+#[cfg(windows)]
 const LEGACY_VALUE: &str = "PreferencesV1";
 // Layout and theme live in their own values, so builds that predate them read PreferencesV5 unchanged.
+#[cfg(windows)]
 const LAYOUT_VALUE: &str = "LayoutV1";
+#[cfg(windows)]
 const THEME_VALUE: &str = "Theme";
+#[cfg(windows)]
 const CONSOLE_VALUE: &str = "ConsoleLayoutV2";
 static DEVICE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 pub fn device() -> u8 { DEVICE.load(std::sync::atomic::Ordering::Relaxed) }
 pub fn set_device(v:u8) -> bool { DEVICE.swap(v,std::sync::atomic::Ordering::Relaxed)!=v }
 pub fn new_text(en: &'static str, pt: &'static str) -> &'static str { if matches!(crate::locale::ui(),crate::locale::Locale::Pt|crate::locale::Locale::PtPt) { pt } else { tr(en,pt) } }
+#[cfg(windows)]
 #[link(name="advapi32")]
 extern "system" {
     fn RegGetValueW(key: HANDLE, sub: *const u16, value: *const u16, flags: u32, ty: *mut u32, data: *mut c_void, size: *mut u32) -> i32;
@@ -24,6 +38,19 @@ extern "system" {
     fn RegSetValueExW(key: HANDLE, value: *const u16, reserved: u32, ty: u32, data: *const u8, size: u32) -> i32;
     fn RegCloseKey(key: HANDLE) -> i32;
     fn RegDeleteKeyValueW(key: HANDLE, sub: *const u16, value: *const u16) -> i32;
+}
+#[cfg(not(windows))]
+static INI_PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+#[cfg(not(windows))]
+pub fn set_ini_path(path: std::path::PathBuf) {
+    let _ = INI_PATH.set(path);
+}
+#[cfg(not(windows))]
+fn ini_path() -> std::path::PathBuf {
+    INI_PATH
+        .get()
+        .cloned()
+        .unwrap_or_else(|| crate::state::dir().join("meritline.ini"))
 }
 pub const CTRL:usize=0x100;
 pub const SHIFT:usize=0x200;
@@ -101,7 +128,10 @@ pub struct Preferences { pub controller: u16, pub shortcut: usize, pub settings_
     /// Index into `DURATIONS`: how long notifications stay on screen.
     pub duration: usize, pub interface_style:usize, pub notification_style:usize, pub preview_kind:usize, pub prompt_mode:usize }
 impl Default for Preferences {
-    fn default() -> Self { Self { controller:GUIDE, shortcut:DEFAULT_SHORTCUT, settings_pad:DEFAULT_SETTINGS_PAD, settings_key:DEFAULT_SETTINGS_KEY, achievements_pad:DEFAULT_ACHIEVEMENTS_PAD, achievements_key:DEFAULT_ACHIEVEMENTS_KEY, ps_prompts:false, pause:false, notifications:true, sound:true, volume:4, scale:5, opacity:4, right_side:false, corner:0, duration:DEFAULT_DURATION, interface_style:0, notification_style:0, preview_kind:0, prompt_mode:0 } }
+    fn default() -> Self {
+        let controller = if cfg!(windows) { GUIDE } else { 0x8040 };
+        Self { controller, shortcut:DEFAULT_SHORTCUT, settings_pad:DEFAULT_SETTINGS_PAD, settings_key:DEFAULT_SETTINGS_KEY, achievements_pad:DEFAULT_ACHIEVEMENTS_PAD, achievements_key:DEFAULT_ACHIEVEMENTS_KEY, ps_prompts:false, pause:false, notifications:true, sound:true, volume:4, scale:5, opacity:4, right_side:false, corner:0, duration:DEFAULT_DURATION, interface_style:0, notification_style:0, preview_kind:0, prompt_mode:0 }
+    }
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Corner { TopRight, BottomRight, BottomLeft, TopLeft, TopCenter, BottomCenter }
@@ -129,9 +159,10 @@ impl Preferences {
         let keys=[self.shortcut,self.settings_key,self.achievements_key];
         if !valid_shortcut(keys[0])||!valid_settings_key(keys[1])||!valid_settings_key(keys[2])||keys[0]==keys[1]||keys[0]==keys[2]||keys[1]==keys[2]{return false;}
         let r=self.settings_pad;let l=self.achievements_pad;
+        let ctrl_conflict = |c: u16, nav: u16| if c.count_ones() > 1 { c == nav } else { pad_conflict(c, nav) };
         valid_controller(self.controller)&&valid_settings_pad(r)&&valid_settings_pad(l)
-        &&!pad_conflict(r,l)&&!pad_conflict(self.controller,r)&&!pad_conflict(self.controller,l)
-        &&!pad_conflict(effective_controller(self.controller,false),r)&&!pad_conflict(effective_controller(self.controller,false),l)
+        &&!pad_conflict(r,l)&&!ctrl_conflict(self.controller,r)&&!ctrl_conflict(self.controller,l)
+        &&!ctrl_conflict(effective_controller(self.controller,false),r)&&!ctrl_conflict(effective_controller(self.controller,false),l)
     }
     // Preserve open/close binds and other preferences. Default old Y/F6 becomes RB/E;
     // custom old toggle is retained as the new Settings destination when possible.
@@ -177,17 +208,20 @@ impl Preferences {
     }
     // Preserve the wire format for rollback. Automatic pause is retired;
     // ignore the old pause bit on every load.
+    #[cfg(windows)]
     fn read_current(value:&str)->Option<Self> {
         let mut data=[0u8;24];let mut size=24u32;
         let status=unsafe{RegGetValueW(HKCU,wide(PATH).as_ptr(),wide(value).as_ptr(),0x8,std::ptr::null_mut(),data.as_mut_ptr().cast(),&mut size)};
         if status==0&&size==24 {Self::unpack_v5(data)} else {None}
     }
     fn without_legacy_auto_pause(mut self)->Self {self.pause=false;self}
+    #[cfg(windows)]
     fn migrate_pause_default(self)->Self {
         let p=self.without_legacy_auto_pause().with_layout(read_layout());
         let _=p.save();
         p
     }
+    #[cfg(windows)]
     fn load_legacy()->Self {
         if let Some(p)=Self::read_current(VALUE){return p.without_legacy_auto_pause().with_layout(read_layout());}
         if let Some(p)=Self::read_current(V5_VALUE){return p.migrate_pause_default();}
@@ -210,12 +244,51 @@ impl Preferences {
         }
         self
     }
+    #[cfg(windows)]
     pub fn load()->Self {
         let mut p=Self::load_legacy();
         let mut n=0u64; let mut size=8u32;
         let status=unsafe{RegGetValueW(HKCU,wide(PATH).as_ptr(),wide(CONSOLE_VALUE).as_ptr(),0x8,std::ptr::null_mut(),(&mut n as *mut u64).cast(),&mut size)};
         if status==0 && size==8 {p=p.with_console(n);}
         else {if read_layout().is_none(){p.corner=6;} if p.ps_prompts{p.prompt_mode=2;}}
+        p
+    }
+    #[cfg(not(windows))]
+    pub fn load()->Self {
+        let mut p = Self::default();
+        let Ok(text) = std::fs::read_to_string(ini_path()) else { return p; };
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') || line.starts_with(';') || line.starts_with('[') {
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else { continue; };
+            let (k, v) = (k.trim(), v.trim());
+            match k {
+                "controller" => if let Ok(n) = v.parse::<u16>() { p.controller = n; },
+                "shortcut" => if let Ok(n) = v.parse::<usize>() { p.shortcut = n; },
+                "settings_pad" => if let Ok(n) = v.parse::<u16>() { p.settings_pad = n; },
+                "settings_key" => if let Ok(n) = v.parse::<usize>() { p.settings_key = n; },
+                "achievements_pad" => if let Ok(n) = v.parse::<u16>() { p.achievements_pad = n; },
+                "achievements_key" => if let Ok(n) = v.parse::<usize>() { p.achievements_key = n; },
+                "notifications" => p.notifications = v == "true" || v == "1",
+                "sound" => p.sound = v == "true" || v == "1",
+                "volume" => if let Ok(n) = v.parse::<usize>() { p.volume = n.min(4); },
+                "scale" => if let Ok(n) = v.parse::<usize>() { p.scale = n.min(5); },
+                "opacity" => if let Ok(n) = v.parse::<usize>() { p.opacity = n.min(4); },
+                "right_side" => p.right_side = v == "true" || v == "1",
+                "corner" => if let Ok(n) = v.parse::<usize>() { p.corner = n.min(6); },
+                "duration" => if let Ok(n) = v.parse::<usize>() { p.duration = n.min(DURATIONS.len() - 1); },
+                "interface_style" => if let Ok(n) = v.parse::<usize>() { p.interface_style = n.min(3); },
+                "notification_style" => if let Ok(n) = v.parse::<usize>() { p.notification_style = n.min(4); },
+                "preview_kind" => if let Ok(n) = v.parse::<usize>() { p.preview_kind = n.min(3); },
+                "prompt_mode" => if let Ok(n) = v.parse::<usize>() { p.prompt_mode = n.min(2); },
+                _ => {}
+            }
+        }
+        if !p.shortcuts_valid() {
+            return Self::default();
+        }
         p
     }
     fn pack_console(self)->u64 {0x4d32_0000_0000_0000 | self.corner as u64 | (self.interface_style as u64)<<3 | (self.notification_style as u64)<<6 | (self.preview_kind as u64)<<9 | (self.prompt_mode as u64)<<12}
@@ -237,6 +310,7 @@ impl Preferences {
     pub fn corner_for(self,style:usize)->Corner {if self.corner==6 {match style{2=>Corner::BottomCenter,3=>Corner::TopLeft,_=>Corner::TopRight}}else{CORNERS[self.corner.min(5)]}}
 
     pub fn notification_seconds(self)->f32 {DURATIONS[self.duration.min(DURATIONS.len()-1)]}
+    #[cfg(windows)]
     pub fn save(self)->bool {
         if !self.shortcuts_valid(){return false;}
         let mut key=std::ptr::null_mut();
@@ -249,6 +323,12 @@ impl Preferences {
             ok&=RegSetValueExW(key,wide(LAYOUT_VALUE).as_ptr(),0,3,layout.as_ptr(),8)==0;
             RegCloseKey(key); ok
         }
+    }
+    #[cfg(not(windows))]
+    pub fn save(self)->bool {
+        if !self.shortcuts_valid() { return false; }
+        let theme = load_theme();
+        write_ini(self, theme.as_deref())
     }
     pub fn scale_pct(self)->usize {75+self.scale*5}
     pub fn opacity_pct(self)->usize {60+self.opacity*10}
@@ -264,12 +344,14 @@ impl Preferences {
         }
     }
 }
+#[cfg(windows)]
 fn read_layout()->Option<u64> {
     let mut n=0u64;let mut size=8u32;
     let status=unsafe{RegGetValueW(HKCU,wide(PATH).as_ptr(),wide(LAYOUT_VALUE).as_ptr(),0x8,std::ptr::null_mut(),(&mut n as *mut u64).cast(),&mut size)};
     (status==0&&size==8).then_some(n)
 }
 /// The selected theme file's name; `None` means the built-in theme.
+#[cfg(windows)]
 pub fn load_theme()->Option<String> {
     let mut buf=[0u16;260];let mut size=(buf.len()*2) as u32;
     let status=unsafe{RegGetValueW(HKCU,wide(PATH).as_ptr(),wide(THEME_VALUE).as_ptr(),0x2,std::ptr::null_mut(),buf.as_mut_ptr().cast(),&mut size)};
@@ -279,6 +361,7 @@ pub fn load_theme()->Option<String> {
     let name=name.trim_end_matches('\0').trim();
     (!name.is_empty()).then(||name.to_owned())
 }
+#[cfg(windows)]
 pub fn save_theme(name:Option<&str>)->bool {
     unsafe {
         match name {
@@ -291,6 +374,77 @@ pub fn save_theme(name:Option<&str>)->bool {
             }
         }
     }
+}
+#[cfg(not(windows))]
+fn write_ini(p: Preferences, theme: Option<&str>) -> bool {
+    let path = ini_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut out = format!(
+        "[Meritline]\n\
+        controller={}\n\
+        shortcut={}\n\
+        settings_pad={}\n\
+        settings_key={}\n\
+        achievements_pad={}\n\
+        achievements_key={}\n\
+        notifications={}\n\
+        sound={}\n\
+        volume={}\n\
+        scale={}\n\
+        opacity={}\n\
+        right_side={}\n\
+        corner={}\n\
+        duration={}\n\
+        interface_style={}\n\
+        notification_style={}\n\
+        preview_kind={}\n\
+        prompt_mode={}\n",
+        p.controller,
+        p.shortcut,
+        p.settings_pad,
+        p.settings_key,
+        p.achievements_pad,
+        p.achievements_key,
+        p.notifications,
+        p.sound,
+        p.volume,
+        p.scale,
+        p.opacity,
+        p.right_side,
+        p.corner,
+        p.duration,
+        p.interface_style,
+        p.notification_style,
+        p.preview_kind,
+        p.prompt_mode,
+    );
+    if let Some(t) = theme {
+        out.push_str(&format!("theme={t}\n"));
+    }
+    std::fs::write(path, out).is_ok()
+}
+#[cfg(not(windows))]
+pub fn load_theme()->Option<String> {
+    let text = std::fs::read_to_string(ini_path()).ok()?;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some((k, v)) = line.split_once('=') {
+            if k.trim() == "theme" {
+                let name = v.trim();
+                if !name.is_empty() {
+                    return Some(name.to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+#[cfg(not(windows))]
+pub fn save_theme(name:Option<&str>)->bool {
+    let p = Preferences::load();
+    write_ini(p, name)
 }
 pub fn rows(tab:usize)->usize {match tab {0=>3,1=>5,_=>3}}
 pub fn tr(en:&'static str,_br:&'static str)->&'static str {crate::locale::interface(en)}

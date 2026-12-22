@@ -24,7 +24,7 @@ type AddRef=unsafe extern "system" fn(usize);
 // RDX is a handle output, R8 carries the 64-bit name, R9 owns the TXD.
 type Register=unsafe extern "system" fn(*mut usize,*mut u32,u64,usize);
 
-struct Registered{root:usize,handle:u32,entries:[(u32,usize);2]}
+struct Registered{manager:usize,root:usize,handle:u32,entries:[(u32,usize);2]}
 static READY_BANK:OnceLock<Registered>=OnceLock::new();
 static TRIED:AtomicBool=AtomicBool::new(false);
 static LAST_SKIP:Mutex<Option<&'static str>>=Mutex::new(None);
@@ -57,41 +57,125 @@ fn registry(manager:usize,bank:usize)->Option<Option<u32>>{
     let heads=ptr(manager,0x90)?;
     let entries=ptr(manager,0x80)?;
     let mut i=word(heads,(bank%n as usize)*4)?;
+    let mut result=None;
     let mut visited=Vec::<u32>::with_capacity(64);
     for _ in 0..64{
-        if i==u32::MAX{return Some(None);}
+        if i==u32::MAX{return Some(result);}
         if i>=0x400000||visited.contains(&i){return None;}
         visited.push(i);
         let off=i as usize*16;
         if ptr(entries,off)?==bank{
-            return Some(Some(word(entries,off+8)?));
+            if result.is_some(){return None;}
+            result=Some(word(entries,off+8)?);
         }
         i=word(entries,off+12)?;
     }
     None
 }
+// A768: resolve the original icon dictionary by its registered name. Keep
+// generation bits and pool identity so slot reuse invalidates the snapshot.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(super) struct StockLocation {
+    pub(super) manager:usize,
+    pub(super) capacity:usize,
+    handle:u32,
+    slots:usize,
+    bitmap:usize,
+    pub(super) root:usize,
+}
+impl StockLocation {
+    pub(super) fn index(self)->usize{(self.handle&MASK) as usize}
+    fn fresh(self,handle:u32,bits:&[u8])->bool{
+        let i=(handle&MASK) as usize;
+        i<self.capacity && bits.len()==self.capacity.div_ceil(8) && i!=self.index() && bits[i/8]&(1u8<<(i%8))==0
+    }
+}
+
+pub(super) fn capacity(manager:usize)->Option<usize>{
+    if read::<8>(manager.checked_add(0x18)?)?!=*b"TxdStore" || word(manager,0x40)?!=8{return None;}
+    let n=word(manager,0x44)? as usize;
+    (2..=65536).contains(&n).then_some(n)
+}
+fn free_slot(n:usize,bits:&[u8])->bool {
+    n>=2 && n<=65536 && bits.len()==n.div_ceil(8) &&
+        (0..n).any(|i|bits[i/8]&(1<<(i%8))==0)
+}
+fn unique_header(c:&[usize],unreadable:usize,complete:bool)->Option<usize>{
+    match c { [m] if complete && unreadable==0 => Some(*m), _=>None }
+}
+fn locate_once(mgr:usize)->Option<StockLocation>{
+    let capacity=capacity(mgr)?;
+    let (slots,bitmap)=pool(mgr)?;
+    if slots<0x10000 || slots%8!=0 || bitmap<0x10000{return None;}
+    let handle=registry(mgr,ICON_BANK)??;
+    let i=(handle&MASK) as usize;
+    if i>=capacity || read::<1>(bitmap.checked_add(i/8)?)?[0]&(1u8<<(i%8))==0{return None;}
+    let root=ptr(slots,i*8)?;
+    if root<0x10000 || root%8!=0{return None;}
+    Some(StockLocation{manager:mgr,capacity,handle,slots,bitmap,root})
+}
+fn stable_at(base:usize)->Option<StockLocation>{
+    let first=locate_once(base)?;
+    (locate_once(base)?==first).then_some(first)
+}
+
 fn pool(manager:usize)->Option<(usize,usize)>{
-    if read::<8>(manager+0x18)?!=*b"TxdStore"||word(manager,0x40)?!=8||word(manager,0x44)?!=9000{return None;}
+    if read::<8>(manager.checked_add(0x18)?)?!=*b"TxdStore"||word(manager,0x40)?!=8||capacity(manager).is_none(){return None;}
     Some((ptr(manager,0x38)?,ptr(manager,0x60)?))
+}
+// Cache only the module and manager address. Re-read registry and generation on each use.
+pub(super) fn locate(base:usize)->Option<StockLocation>{
+    static PIN:OnceLock<(usize,usize)>=OnceLock::new();
+    static PROBE:Mutex<Option<Instant>>=Mutex::new(None);
+    if let Some(&(b,m))=PIN.get(){return if b==base {stable_at(m)}else{None};}
+    let known=base.checked_add(MANAGER)?;
+    let mgr=if read::<8>(known.checked_add(0x18)?)==Some(*b"TxdStore"){known}else{
+        let mut last=PROBE.try_lock().ok()?;
+        if last.is_some_and(|t|t.elapsed()<Duration::from_secs(5)){return None;}
+        *last=Some(Instant::now());
+        let (c,_,bad,done)=unsafe{native_trophy::mar769_headers(base)}?;
+        let Some(m)=unique_header(&c,bad,done) else{
+            log(&format!("PAUSE06 MAR3 A769 MANAGER unavailable candidates={} unreadable={bad} complete={done}",c.len()));
+            return None;
+        };
+        m
+    };
+    let loc=stable_at(mgr)?;
+    if mgr!=known {
+        let (i,root,_,_)=unsafe{native_trophy::mar752_root(mgr)}?;
+        if i!=loc.index() || root!=loc.root || stable_at(mgr)?!=loc{return None;}
+    }
+    if PIN.set((base,mgr)).is_ok(){
+        log(&format!("PAUSE06 MAR3 A769 MANAGER relocated={} capacity={} slot={} registry=true",mgr!=known,loc.capacity,loc.index()));
+    }
+    (PIN.get()==Some(&(base,mgr))).then_some(loc)
+}
+fn bitmap_snapshot(loc:StockLocation)->Option<Vec<u8>>{
+    let mut bytes=vec![0u8;loc.capacity.div_ceil(8)];
+    let mut got=0usize;
+    loc.bitmap.checked_add(bytes.len())?;
+    let ok=unsafe{ReadProcessMemory(GetCurrentProcess(),loc.bitmap as *const c_void,bytes.as_mut_ptr().cast(),bytes.len(),&mut got)};
+    (ok!=0 && got==bytes.len()).then_some(bytes)
 }
 fn root_at(manager:usize,handle:u32)->Option<usize>{
     let i=(handle&MASK) as usize;
-    if i>=9000||handle==u32::MAX{return None;}
+    if i>=capacity(manager)?||handle==u32::MAX{return None;}
     let (slots,bitmap)=pool(manager)?;
     if read::<1>(bitmap.checked_add(i/8)?)?[0]&(1u8<<(i%8))==0{return None;}
     ptr(slots,i*8).filter(|p|*p!=0)
 }
 #[derive(PartialEq,Eq)]
-struct Stock{root:usize,kp:usize,vp:usize,keys:[u8;184],objects:[u8;368]}
+struct Stock{location:StockLocation,root:usize,kp:usize,vp:usize,keys:Vec<u32>,objects:Vec<usize>}
 fn stock(base:usize)->Option<Stock>{
-    let mgr=base+MANAGER;
-    let handle=registry(mgr,ICON_BANK)??;
-    if handle&MASK!=86{return None;}
-    let root=root_at(mgr,handle)?;
+    let location=locate(base)?;
+    let root=location.root;
     if !native_trophy::stock_valid(base,root){return None;}
     let kp=ptr(root,0x20)?;
     let vp=ptr(root,0x30)?;
-    Some(Stock{root,kp,vp,keys:read::<184>(kp)?,objects:read::<368>(vp)?})
+    let keys=native_trophy::catalog(root)?;
+    let objects=(0..keys.len()).map(|i|ptr(vp,8*i)).collect::<Option<Vec<_>>>()?;
+    let snapshot=Stock{location,root,kp,vp,keys,objects};
+    (locate(base)?==location && ptr(root,0x20)?==kp && ptr(root,0x30)?==vp).then_some(snapshot)
 }
 fn valid_dict(base:usize,root:usize,entries:&[(u32,usize);2])->bool{
     if ptr(root,0)!=Some(base+DICTIONARY_VT)||ptr(root,0x10)!=Some(0)||
@@ -131,7 +215,8 @@ unsafe fn make_dictionary(base:usize,objects:[usize;2],stock_root:usize)->Result
     Ok((root,entries))
 }
 fn verified(base:usize,r:&Registered)->bool{
-    let mgr=base+MANAGER;
+    let mgr=r.manager;
+    if capacity(mgr).is_none(){return false;}
     registry(mgr,BANK).flatten().is_some_and(|h|h&MASK==r.handle&MASK)&&
         root_at(mgr,r.handle)==Some(r.root)&&
         valid_dict(base,r.root,&r.entries)
@@ -140,13 +225,13 @@ pub(super) fn live(base:usize)->bool{
     READY_BANK.get().is_some_and(|r|verified(base,r))
 }
 unsafe fn register_private(base:usize,objects:[usize;2],before:&Stock)->Result<Registered,&'static str>{
-    let mgr=base+MANAGER;
+    let mgr=before.location.manager;
     let (root,entries)=make_dictionary(base,objects,before.root)?;
     if stock(base).as_ref()!=Some(before){return Err("stock changed before registration");}
     if registry(mgr,BANK)!=Some(None){return Err("private bank collision before registration");}
-    let (_,bitmap)=pool(mgr).ok_or("pool changed")?;
-    let bits=read::<1125>(bitmap).ok_or("pool bitmap unreadable")?;
-    if !bits.iter().any(|b|*b!=255){return Err("pool exhausted");}
+    let bits=bitmap_snapshot(before.location).ok_or("pool bitmap unreadable")?;
+    if !free_slot(before.location.capacity,&bits){return Err("pool exhausted");}
+    if locate(base)!=Some(before.location){return Err("stock slot changed before registration");}
     let register:Register=std::mem::transmute(base+REGISTER);
     // Pass the address of the manager pointer, as observed in the native
     // caller. The native routine allocates and registers its own new slot.
@@ -155,11 +240,10 @@ unsafe fn register_private(base:usize,objects:[usize;2],before:&Stock)->Result<R
     log(&format!("PAUSE06 R35 BANK REGISTER bank={BANK:016x} root={root:#x}"));
     register(&mut manager,&mut handle,BANK as u64,root);
     log(&format!("PAUSE06 R35 BANK RETURN handle={handle:08x}"));
-    let i=(handle&MASK) as usize;
-    if manager!=mgr||i>=9000||i==86||bits[i/8]&(1u8<<(i%8))!=0{
+    if manager!=mgr || !before.location.fresh(handle,&bits){
         return Err("registration did not allocate a fresh slot");
     }
-    let r=Registered{root,handle,entries};
+    let r=Registered{manager:mgr,root,handle,entries};
     if !verified(base,&r){return Err("registration lookup or slot postcondition");}
     if stock(base).as_ref()!=Some(before){return Err("stock changed after registration");}
     Ok(r)
@@ -169,8 +253,8 @@ pub(super) unsafe fn ensure(base:usize,ui_thread:u32)->bool{
     if TRIED.load(O){return false;}
     if GetCurrentThreadId()!=ui_thread{skip("UI callback thread");return false;}
     if !signatures(base){skip("native register/constructor/property signatures");return false;}
-    let mgr=base+MANAGER;
     let Some(before)=stock(base)else{skip("stock bank snapshot");return false;};
+    let mgr=before.location.manager;
     if registry(mgr,BANK)!=Some(None){skip("private bank already exists or registry unreadable");return false;}
     let Some(vt)=ptr(mgr,0)else{skip("manager vtable");return false;};
     if !image_addr(base,vt)||![0xE0,0x100,0x108].iter().all(|o|ptr(vt,*o).is_some_and(|p|image_addr(base,p)&&executable(p))){
@@ -183,7 +267,7 @@ pub(super) unsafe fn ensure(base:usize,ui_thread:u32)->bool{
             let handle=r.handle;
             let root=r.root;
             if READY_BANK.set(r).is_err(){return false;}
-            log(&format!("PAUSE06 R35 BANK READY bank={BANK:016x} handle={handle:08x} slot={} root={root:#x} keys=2 stock=46/46 unchanged",handle&MASK));
+            log(&format!("PAUSE06 R35 BANK READY bank={BANK:016x} handle={handle:08x} slot={} root={root:#x} keys=2 stock={} unchanged",handle&MASK,before.keys.len()));
             true
         },
         Err(e)=>{log(&format!("PAUSE06 R35 BANK FAILED {e}; no custom widget binding; restart before retry"));false}

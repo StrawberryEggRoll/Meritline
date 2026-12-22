@@ -26,6 +26,7 @@ if errorlevel 1 exit /b 1
 cd /d "$nativeBuild"
 cl.exe /nologo /c /O2 /MD /W3 /DWIN32_LEAN_AND_MEAN "$vendor\src\buffer.c" "$vendor\src\hook.c" "$vendor\src\trampoline.c" "$vendor\src\hde\hde64.c"
 if errorlevel 1 exit /b 1
+if errorlevel 1 exit /b 1
 lib.exe /nologo /OUT:meritline_pause_minhook.lib buffer.obj hook.obj trampoline.obj hde64.obj
 if errorlevel 1 exit /b 1
 "@ | Set-Content -LiteralPath $batch -Encoding ASCII
@@ -133,4 +134,12 @@ try{
  Copy-Item -LiteralPath (Join-Path $vendor 'LICENSE.txt') -Destination (Join-Path $dist 'LICENSE-MinHook.txt') -Force
  Write-Host "SHA256: $hash"
  Write-Host "Release tag: v$version"
+ foreach($folder in @('larpando','clancy1101')){
+  $mods=Join-Path $env:USERPROFILE "Desktop\$folder\mods"
+  if(!(Test-Path -LiteralPath $mods -PathType Container)){throw "Missing mods: $mods"}
+  $dest=Join-Path $mods 'Achievements.dll'
+  Copy-Item -LiteralPath (Join-Path $dist 'Achievements.dll') -Destination $dest -Force
+  if((Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant() -cne $hash){throw "Copy integrity failed: $dest"}
+  Write-Host "Installed: $dest" -ForegroundColor Green
+ }
 }finally{$env:CARGO_ENCODED_RUSTFLAGS=$oldEncoded;$env:RUSTFLAGS=$oldRust;$env:CARGO_TARGET_DIR=$oldTarget}

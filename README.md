@@ -150,6 +150,22 @@ Runtime/
 
 Keep the notices supplied with the release. Console notification styles require Microsoft Edge WebView2 Runtime on Windows. No separate Meritline installer is required.
 
+### Linux (PengVIn `pengvin_mod_v2` ABI 2.5)
+
+Meritline also builds as a native Linux `x86_64` `.so` plugin (`pengvin_mod_v2` ABI 2.5) for [PengVIn](https://iris.radicle.network/z2K8fticzSEZb5PF9YDFk2GHY3V3b) (`unstable` branch), rendering natively through PengVIn's `Overlay` and `AudioV25` interfaces without WebView2 or Wine GDI.
+
+1. Place `libachievements.so` (or rename it, e.g. `meritline.so`) in your PengVIn ASI folder (`<asi-root>/meritline.so` or `<asi-root>/plugins/meritline.so`).
+2. Configure `~/.config/PengVIn/config.toml`:
+   ```toml
+   [dev]
+   asi = "/path/to/asi"
+   ```
+3. Launch the game normally.
+   - Settings and theme selection are stored in `<mod>.ini` next to the `.so` (e.g. `meritline.ini`).
+   - Progress (`progress.txt`), pinned achievements, custom themes (`themes/`), custom icons (`icons/`), and logs (`achievements.log`) are stored in PengVIn's `data_dir` for the plugin.
+   - The default Linux controller toggle is **LS + Y** (or **L3 + △** on PlayStation controllers, avoiding `LB` items wheel, `View + Menu` pause, and `BTN_MODE` which is not exposed in PengVIn's `Pad::buttons` ABI), and the default keyboard toggle is **Ctrl + Shift + F8**.
+
+
 ## Controls
 
 | Action | Xbox | PlayStation | Keyboard |

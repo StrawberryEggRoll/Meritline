@@ -17,6 +17,17 @@ unsafe fn guards(base: usize) -> Result<(), &'static str> {
     let f=ptr(vt,0x18).ok_or("MAR guest slot")?;
     let host=images().into_iter().find(|m|clancy_owned(m,f,24)).ok_or("MAR graphics owner missing")?;
     log(&format!("PAUSE06 MAR R48F owner={}",host.name));
+    // Capture live slot evidence even when the first legacy guard fails.
+    for (kind, table, offsets) in [("guest",Some(vt),&[0x18usize,0x80,0x88,0x90,0xa0,0xa8,0x230,0x238][..]),("placed",ptr(base,0x75DF048).and_then(|p|ptr(p,0)),&[0x428usize][..])] {
+        for &off in offsets {
+            let f=table.and_then(|p|ptr(p,off));
+            let owned=f.is_some_and(|p|clancy_owned(&host,p,128));
+            if owned { if let Some(addr)=f { mar3_a2_capture(&host,&format!("{kind}:{off:#x}"),addr); } }
+            let body=if owned {f.and_then(|p|read::<128>(p))} else {None};
+            log(&format!("PAUSE06 MAR3 A1 slot={kind}:{off:#x} owned={owned} address={f:?} body={body:02x?}"));
+        }
+    }
+
     let a=clancy_profile(base,&host);
     if a.is_ok(){log("PAUSE06 MAR R48F profile=family1 PASS");return Ok(());}
     let b=larp_profile(base,&host);

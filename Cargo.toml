@@ -3,7 +3,7 @@ name = "achievements"
 version = "1.7.0"
 edition = "2021"
 authors = ["IamDopamine", "SumoNoir"]
-description = "Meritline achievement overlay for Windows"
+description = "Meritline achievement overlay for Windows and Linux (PengVIn)"
 repository = "https://github.com/iamdopamine/Meritline"
 
 [lib]
@@ -14,3 +14,6 @@ panic = "abort"
 
 [features]
 diagnostic-no-input-lock = []
+
+[target."cfg(windows)".dependencies]
+iced-x86 = "=1.21.0"

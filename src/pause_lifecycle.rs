@@ -40,6 +40,9 @@ static EXIT: AtomicUsize = AtomicUsize::new(0);
 static SETUP: AtomicUsize = AtomicUsize::new(0);
 static LAUNCH: AtomicUsize = AtomicUsize::new(0);
 static SETTINGS_LAUNCH: AtomicUsize = AtomicUsize::new(0);
+// Latest observed page entry, independent of transient ACTIVE/READY.
+static PAT13_PAGE: AtomicU32 = AtomicU32::new(0);
+static PAT24_REFRESH: AtomicUsize = AtomicUsize::new(0);
 static LAST_APP: AtomicU32 = AtomicU32::new(0);
 static READ_FAIL: AtomicUsize = AtomicUsize::new(0);
 const O: Ordering = Ordering::SeqCst;
@@ -61,22 +64,19 @@ mod native_bank { include!("native_bank_r35.rs"); }
 mod route_policy { include!("route_policy_r35.rs"); }
 static ICON_INDEX_R28B:std::sync::OnceLock<private_icons::Dictionary>=std::sync::OnceLock::new();
 fn index_r28b(base:usize)->Option<()> {
-    if ICON_INDEX_R28B.get().is_some(){return Some(())}
-    // R18 slot is only a hint. Require the full recorded key sequence.
-    let slots=ptr(base,0xAB42EC0)?;
-    let root=ptr(slots,86*8)?;
-    if root==0 || half(root,0x28)?!=46 || half(root,0x38)?!=46 {return None}
-    let addr=ptr(root,0x20)?;
-    let data=read::<184>(addr)?;
-    let mut keys=[0u32;46];
-    for (i,b) in data.chunks_exact(4).enumerate(){
-        keys[i]=u32::from_le_bytes([b[0],b[1],b[2],b[3]]);
-    }
-    if keys!=private_icons::KEYS || ptr(slots,86*8)?!=root {return None}
-    let d=private_icons::build(&keys,&TROPHY_NORMAL,&TROPHY_FOCUS)?;
-    if ICON_INDEX_R28B.set(d).is_ok(){
-        log("PAUSE06 R35 PRIVATE INDEX 48/48");
-    }
+    let location=native_bank::locate(base)?;
+    let keys=native_trophy::catalog(location.root)?;
+    if native_bank::locate(base)?!=location{return None;}
+    if TROPHY_NORMAL==TROPHY_FOCUS || [&TROPHY_NORMAL,&TROPHY_FOCUS].iter().any(|t|!t.chunks_exact(4).any(|px|px[3]!=0)){return None;}
+    let d=ICON_INDEX_R28B.get_or_init(||{
+        let mut d=private_icons::Dictionary::new();
+        for (i,&k) in keys.iter().enumerate(){d.insert(k,private_icons::Source::StockIndex(i));}
+        d.insert(private_icons::NORMAL,private_icons::Source::Rgba(&TROPHY_NORMAL));
+        d.insert(private_icons::FOCUS,private_icons::Source::Rgba(&TROPHY_FOCUS));
+        log(&format!("PAUSE06 MAR3 A771 STOCK slot={} keys={} pairs={} private_index={}",location.index(),keys.len(),MENU_PAIRS.get().map_or(6,Vec::len),d.len()));
+        d
+    });
+    if d.len()!=keys.len()+2 || !keys.iter().enumerate().all(|(i,k)|d.get(k)==Some(&private_icons::Source::StockIndex(i))){return None;}
     Some(())
 }
 fn trophy_asset_check() {
@@ -104,11 +104,13 @@ unsafe extern "system" fn enter(p:*mut c_void,a:usize,b:usize,c:usize)->usize {
     let result=forward(0,p,a,b,c);
     match field32(p,0x188) {
         Some(LANDING)=>{
+            pat13_page_enter(LANDING);
             let addr=p as usize;
-            if ACTIVE.swap(addr,O)!=addr {clear_route_state();READY.store(0,O);TRIES.store(0,O);ENTER.fetch_add(1,O);if let Ok(mut scene)=SCENE.try_lock(){*scene=None;}}
+            if ACTIVE.swap(addr,O)!=addr {event(format!("PAT1 t_ms={} landing_enter_after_forward host={addr:x}",clock_ms()));clear_route_state();READY.store(0,O);TRIES.store(0,O);ENTER.fetch_add(1,O);if let Ok(mut scene)=SCENE.try_lock(){*scene=None;}}
             match addr.checked_add(0x181).and_then(read::<1>) {
                 Some([v]) if v!=0=>{
-                    if READY.swap(addr,O)!=addr {SETUP.fetch_add(1,O);}
+                    if READY.swap(addr,O)!=addr {SETUP.fetch_add(1,O);event(format!("PAT1 t_ms={} landing_ready host={addr:x}",clock_ms()));}
+
                     if ENABLED.load(O){inspect_page(addr);}
                 },
                 None=>{READ_FAIL.fetch_add(1,O);},
@@ -116,14 +118,14 @@ unsafe extern "system" fn enter(p:*mut c_void,a:usize,b:usize,c:usize)->usize {
             }
         },
         None=>{READ_FAIL.fetch_add(1,O);},
-        _=>{}
+        Some(page)=>{pat13_page_enter(page);}
     }
     result
 }
 unsafe extern "system" fn exit(p:*mut c_void,a:usize,b:usize,c:usize)->usize {
     let addr=p as usize;
     if addr!=0 && field32(p,0x188)==Some(LANDING) {
-        if ACTIVE.compare_exchange(addr,0,O,O).is_ok(){READY.store(0,O);EXIT.fetch_add(1,O);capture_exit(addr);}
+        if ACTIVE.compare_exchange(addr,0,O,O).is_ok(){READY.store(0,O);EXIT.fetch_add(1,O);event(format!("PAT1 t_ms={} landing_exit_before_forward host={addr:x}",clock_ms()));capture_exit(addr);}
     }
     forward(1,p,a,b,c)
 }
@@ -213,10 +215,13 @@ pub(super) unsafe fn run(){
     log(&format!("PAUSE06 R47F PASS installed=4/4 text_hook=deferred image={} base={:#x}; native entry enabled",image.name,image.base));
     let mut last=[0usize;8];
     let mut last_focus=String::new();
+    let mut pat_last=String::new();
     let mut diagnostic_at=Instant::now();
     loop {
         std::thread::sleep(Duration::from_millis(25));
         poll_route_focus();
+        pat_poll(&mut pat_last);
+
         if diagnostic_at.elapsed()>=Duration::from_millis(150){
             diagnostic_at=Instant::now();
             poll_focus(&mut last_focus);
@@ -392,12 +397,35 @@ unsafe fn inspect_page(host:usize){
     let base=BASE.load(O);
     if base==0{return;}
     let Ok(mut current)=SCENE.try_lock() else{return;};
-    if current.as_ref().map_or(false,|s|s.host==host){return;}
+    // PAT24: a landing host can survive a focus transition while its widgets
+    // are rebuilt. Refresh only on the existing native UI callback.
+    if let Some(old)=current.as_ref().filter(|s|s.host==host){
+        let rows_live=group_still_owned(base,old) && old.buttons.iter().all(|b|row_is_live(base,old,b));
+        let focus_live=rows_live && old.buttons.iter().all(|b|!b.focus.is_empty() && b.focus.iter().all(|f|sample_flag(base,f).is_some()));
+        if focus_live{return;}
+        let now=clock_ms();
+        let last=PAT24_REFRESH.load(O);
+        if now.saturating_sub(last)<100{return;}
+        PAT24_REFRESH.store(now,O);
+        // Read-only recovery: never insert a second clone into a stale tree.
+        if let Ok(updated)=scan(base,host){
+            if updated.buttons.iter().filter(|b|b.label==ACH_LABEL).count()==1
+                && updated.buttons.iter().filter(|b|b.label==SETTINGS_LABEL).count()==1
+                && group_still_owned(base,&updated)
+                && updated.buttons.iter().all(|b|row_is_live(base,&updated,b)) {
+                event(format!("PAT24 FOCUS tree refreshed scene={}",updated.seq));
+                *current=Some(updated);
+                clear_route_state();
+            }
+        }
+        return;
+    }
     let attempt=TRIES.fetch_add(1,O);
     if attempt>=MAX_TRIES{return;}
     match scan(base,host){
         Ok(mut scene)=>{
             if !scene.buttons.iter().any(|b|b.label==ACH_LABEL) && !CLONE_DISABLED.load(O) {
+                if GetCurrentThreadId()!=scene.ui_thread{return;}
                 match add_entry(base,&scene) {
                     Ok(())=>match scan(base,host) {
                         Ok(updated)=>scene=updated,
@@ -410,6 +438,7 @@ unsafe fn inspect_page(host:usize){
             let rows=scene.buttons.iter().map(|b|format!("{}:{:08x}/{}keys/{}focus",b.index,b.label,b.keys.len(),b.focus.len())).collect::<Vec<_>>().join(" ");
             let settings=scene.buttons.iter().find(|b|b.label==SETTINGS_LABEL).map(|b|b.index).unwrap_or(usize::MAX);
             event(format!("PAUSE06 WIDGET PASS enter={} settings_index={} buttons={} focus_group=true rows(index:label/keys/focus)=[{}]",ENTER.load(O),settings,scene.buttons.len(),rows));
+            event(format!("PAT1 t_ms={} tree_published scene={} rows={}",clock_ms(),scene.seq,scene.buttons.len()));
             *current=Some(scene);
         },
         Err(reason)=>{if attempt==0||attempt==MAX_TRIES-1{event(format!("PAUSE06 WIDGET waiting attempt={} reason={}",attempt+1,reason));}}
@@ -919,7 +948,7 @@ fn validate_and_separate(base:usize,stock:&ObjectTree,copy:&ObjectTree)->Result<
 // inherits Settings' hash. Only the registered scalar property is modified;
 // its runtime cache at +0x180 is deliberately not written.
 const ICON_CLASS:usize=0x619DBA0;
-const ICON_NODE_ID:u32=0x4C950F98;
+
 const ICON_BANK:usize=0xF12C8D5E71C5119B;
 const ICON_SETTINGS:u32=0xEEEF2841;
 const ICON_MAP:u32=0x54853F96;
@@ -946,23 +975,110 @@ fn icon_property_layout_ok(base:usize)->bool{
         &&word(parent,0x70)==Some(0x1A8)
 }
 
-fn icon_from_tree(nodes:&[(usize,usize)])->Option<usize>{
-    let mut matches=nodes.iter().filter(|&&(p,k)|k==ICON_CLASS&&word(p,0x134)==Some(ICON_NODE_ID));
-    let &(node,_)=matches.next()?;
-    if matches.next().is_some(){return None;}
-    Some(node)
+// Learn the two sprite roles from rows whose original keys are still known.
+// No writes or ownership changes during discovery.
+#[derive(Clone,Debug,PartialEq,Eq)]
+struct MenuPair {label:u32,normal:u32,focus:u32}
+#[derive(Clone,Debug,PartialEq,Eq)]
+struct SpriteSample {node:usize,id:u32,key:u32,active:u32}
+static MENU_PAIRS:OnceLock<Vec<MenuPair>>=OnceLock::new();
+fn settings_asset(focus:bool)->u32{
+    MENU_PAIRS.get().and_then(|rows|rows.iter().find(|r|r.label==SETTINGS_LABEL))
+        .map(|r|if focus{r.focus}else{r.normal})
+        .unwrap_or(if focus{ICON_SETTINGS_FOCUS}else{ICON_SETTINGS})
 }
-unsafe fn verified_stock_icons(base:usize,scene:&Scene)->bool{
-    if scene.buttons.len()<ICON_BY_LABEL.len() || scene.buttons.len()>64{
+fn choose_pairs(rows:&[(u32,Vec<SpriteSample>)])->Option<Vec<MenuPair>>{
+    let mut votes=0;
+    let mut role=None;
+    for (label,sprites) in rows{
+        let Some((_,nk))=ICON_BY_LABEL.iter().find(|(l,_)|l==label) else{continue;};
+        let (_,fk)=ICON_FOCUS_BY_LABEL.iter().find(|(l,_)|l==label)?;
+        if let (Some(n),Some(f))=(sprites.iter().find(|s|s.key==*nk),sprites.iter().find(|s|s.key==*fk)){
+            let ids=(n.id,f.id);
+            if ids.0==0||ids.1==0||ids.0==ids.1||role.is_some_and(|old|old!=ids){return None;}
+            role=Some(ids);votes+=1;
+        }
+    }
+    if votes<3{return None;}
+    let (normal,focus)=role?;
+    let mut used=Vec::new();
+    let mut keys=Vec::new();
+    let mut result=Vec::new();
+    for (label,sprites) in rows{
+        if !ICON_BY_LABEL.iter().any(|(l,_)|l==label){continue;}
+        if result.iter().any(|r:&MenuPair|r.label==*label){return None;}
+        let mut selected=[0;2];
+        for (i,id) in [normal,focus].into_iter().enumerate(){
+            let mut it=sprites.iter().filter(|s|s.id==id);
+            let s=it.next()?;
+            if it.next().is_some() || sprites.iter().filter(|x|x.key==s.key).count()!=1 ||
+                s.node==0 || used.contains(&s.node)||keys.contains(&s.key)||
+                matches!(s.key,0|u32::MAX|private_icons::NORMAL|private_icons::FOCUS)||
+                (s.active!=0&&s.active!=s.key){return None;}
+            let expected=if i==0{&ICON_BY_LABEL}else{&ICON_FOCUS_BY_LABEL};
+            if expected.iter().any(|&(l,k)|l!=*label&&s.key==k)||
+                (if i==0{&ICON_FOCUS_BY_LABEL}else{&ICON_BY_LABEL}).iter().any(|&(_,k)|s.key==k){return None;}
+            used.push(s.node);keys.push(s.key);selected[i]=s.key;
+        }
+        result.push(MenuPair{label:*label,normal:selected[0],focus:selected[1]});
+    }
+    result.sort_by_key(|r|r.label);
+    result.iter().any(|r|r.label==SETTINGS_LABEL).then_some(result)
+}
+unsafe fn sample_pairs(base:usize,scene:&Scene)->Option<Vec<MenuPair>>{
+    if scene.buttons.len()>64 || GetCurrentThreadId()!=scene.ui_thread || !icon_property_layout_ok(base){return None;}
+    let mut rows=Vec::new();
+    for row in &scene.buttons{
+        if !ICON_BY_LABEL.iter().any(|&(l,_)|row.label==l){continue;}
+        if !row_is_live(base,scene,row){return None;}
+        let mut sprites=Vec::new();
+        for (p,k) in walk(base,row.node,64,8)? {
+            if k==ICON_CLASS && ptr(p,0x188)==Some(ICON_BANK){
+                sprites.push(SpriteSample{node:p,id:word(p,0x134)?,key:word(p,0x190)?,active:word(p,0x180)?});
+            }
+        }
+        rows.push((row.label,sprites));
+    }
+    choose_pairs(&rows)
+}
+unsafe fn menu_contract(base:usize,scene:&Scene)->bool{
+    if let Some(pairs)=sample_pairs(base,scene){
+        if sample_pairs(base,scene).as_ref()!=Some(&pairs){return false;}
+        if let Some(saved)=MENU_PAIRS.get(){return saved==&pairs;}
+        let count=pairs.len();
+        if MENU_PAIRS.set(pairs).is_err(){return false;}
+        event(format!("PAUSE06 MAR3 A771 MENU pairs={count} repeated=true"));
+        return true;
+    }
+    MENU_PAIRS.get().is_none()
+}
+
+fn icon_from_tree(nodes:&[(usize,usize)])->Option<usize>{
+    // A detached row inherits Settings. After a successful assignment it
+    // carries our own key. Never choose between ambiguous siblings.
+    let mut matches=nodes.iter().filter(|&&(p,k)|k==ICON_CLASS && ((ptr(p,0x188)==Some(native_bank::BANK)&&word(p,0x190)==Some(private_icons::NORMAL)) || matches!(
+        (ptr(p,0x188),word(p,0x190)),
+        (Some(ICON_BANK),Some(v)) if v==settings_asset(false)
+    )));
+    let &(node,_)=matches.next()?;
+    matches.next().is_none().then_some(node)
+}
+unsafe fn verified_stock_icons(base:usize,scene:&Scene,clone_id:u32)->bool{
+    if scene.buttons.len()<MENU_PAIRS.get().map_or(6,Vec::len) || scene.buttons.len()>64{
         event(format!("PAUSE06 R10 R2 ICON STOCK rows={} outside supported bounds",scene.buttons.len()));
         return false;
     }
-    for (label,expected) in ICON_BY_LABEL{
+    let mut seen=Vec::with_capacity(6);
+    let anchors=MENU_PAIRS.get().map(|rs|rs.iter().map(|r|(r.label,r.normal)).collect::<Vec<_>>()).unwrap_or_else(||ICON_BY_LABEL.to_vec());
+    for (label,expected) in anchors{
         let mut found=scene.buttons.iter().filter(|b|b.label==label);
         let Some(row)=found.next() else{event(format!("PAUSE06 R10 R2 ICON STOCK missing label={label:08x}"));return false;};
         if found.next().is_some()||!row_is_live(base,scene,row){return false;}
         let Some(tree)=walk(base,row.node,64,8) else{return false;};
-        let Some(icon)=icon_from_tree(&tree) else{return false;};
+        let Some(icon)=sprite_by_asset(&tree,ICON_BANK,expected) else{return false;};
+        if seen.contains(&icon){return false;}
+        seen.push(icon);
+        if label==SETTINGS_LABEL && word(icon,0x134)!=Some(clone_id){return false;}
         let bank=ptr(icon,0x188);
         let property=word(icon,0x190);
         let active=word(icon,0x180);
@@ -982,50 +1098,27 @@ unsafe fn prepare_native_icon(base:usize,scene:&Scene,nodes:&[(usize,usize)],sto
         event(format!("PAUSE06 R10 R2 ICON SKIP stage={stage} property descriptor mismatch"));
         return Ok(false);
     }
-    if !verified_stock_icons(base,scene){
-        event(format!("PAUSE06 R10 R2 ICON SKIP stage={stage} stock asset validation"));
-        return Ok(false);
-    }
     let Some(p)=icon_from_tree(nodes) else{
         event(format!("PAUSE06 R10 R2 ICON SKIP stage={stage} detached icon missing or ambiguous"));
         return Ok(false);
     };
+    if !word(p,0x134).is_some_and(|id|id!=0 && verified_stock_icons(base,scene,id)){
+        event(format!("PAUSE06 R10 R2 ICON SKIP stage={stage} stock asset validation"));
+        return Ok(false);
+    }
     let property=word(p,0x190);
     let bank=ptr(p,0x188);
     let active=word(p,0x180);
     if stock.identities.contains(&p)||class(base,p)!=Some(ICON_CLASS)
-        ||bank!=Some(ICON_BANK)||property!=Some(ICON_SETTINGS)
+        ||bank!=Some(ICON_BANK)||property!=Some(settings_asset(false))
         ||(after_init&&active!=Some(0)){
         event(format!("PAUSE06 R10 R2 ICON SKIP stage={stage} detached property={property:?} active={active:?} bank={bank:?}"));
         return Ok(false);
     }
-    native_trophy::ensure(base,scene.ui_thread);
-    // Bind the independently registered bank only on the detached clone.
-    // The bank and texture key are paired properties, not active cache fields.
-    if native_bank::ensure(base,scene.ui_thread){
-        if !replace_word(p+0x188,ICON_BANK,native_bank::BANK){
-            return Err("R35 detached bank property write failed".into());
-        }
-        if !replace_u32(p+0x190,ICON_SETTINGS,private_icons::NORMAL){
-            let _=replace_word(p+0x188,native_bank::BANK,ICON_BANK);
-            return Err("R35 detached texture property write failed; clone not inserted".into());
-        }
-        if ptr(p,0x188)!=Some(native_bank::BANK)||word(p,0x190)!=Some(private_icons::NORMAL){
-            return Err("R35 paired icon property verification failed".into());
-        }
-        event(format!("PAUSE06 R35 WIDGET BOUND stage={stage} icon={p:#x} bank={:016x} key={:08x}",
-            native_bank::BANK,private_icons::NORMAL));
-        event(format!("PAUSE06 R10 R2 ICON PROPERTY stage={stage} detached={p:#x}; independent registered bank"));
-        return Ok(true);
-    }
-    // Prefer changing the registered property before init. The fallback only
-    // runs after the existing ownership checks, while detached and unresolved.
-    // No active cache or stock icon is ever written.
-    if !replace_u32(p+0x190,ICON_SETTINGS,ICON_MAP){
-        return Err("R10 R2 could not write detached icon property".into());
-    }
-    event(format!("PAUSE06 R10 R2 ICON PROPERTY stage={stage} old={ICON_SETTINGS:08x} new={ICON_MAP:08x} detached={p:#x}; native Map proof"));
-    Ok(true)
+    // P2 isolation: retain the stock Settings sprite; no MAR allocation.
+    event(format!("GDI P1 MAR disabled stage={stage}"));
+    return Ok(false);
+
 }
 // The native selected row uses a second sprite candidate. Confirm that path
 // with the six known stock focus keys before modifying any detached widget.
@@ -1061,7 +1154,7 @@ unsafe fn prepare_native_focus(base:usize,scene:&Scene,nodes:&[(usize,usize)],st
         event(format!("PAUSE06 R35 FOCUS SKIP stage={stage} custom normal bank unavailable"));
         return Ok(false);
     }
-    if !icon_property_layout_ok(base)||GetCurrentThreadId()!=scene.ui_thread||scene.buttons.len()<ICON_FOCUS_BY_LABEL.len()||scene.buttons.len()>64{
+    if !icon_property_layout_ok(base)||GetCurrentThreadId()!=scene.ui_thread||scene.buttons.len()<MENU_PAIRS.get().map_or(6,Vec::len)||scene.buttons.len()>64{
         event(format!("PAUSE06 R35 FOCUS SKIP stage={stage} property or scene guard"));
         return Ok(false);
     }
@@ -1069,7 +1162,8 @@ unsafe fn prepare_native_focus(base:usize,scene:&Scene,nodes:&[(usize,usize)],st
     // sprite of the same class as the normal key. No code hooks or cache edits.
     let mut stock_focus_id=None;
     let mut stock_focus_widgets=Vec::with_capacity(6);
-    for (label,key) in ICON_FOCUS_BY_LABEL{
+    let anchors=MENU_PAIRS.get().map(|rs|rs.iter().map(|r|(r.label,r.focus)).collect::<Vec<_>>()).unwrap_or_else(||ICON_FOCUS_BY_LABEL.to_vec());
+    for (label,key) in anchors{
         let mut found=scene.buttons.iter().filter(|b|b.label==label);
         let Some(row)=found.next()else{return Ok(false);};
         if found.next().is_some()||!row_is_live(base,scene,row){return Ok(false);}
@@ -1081,14 +1175,15 @@ unsafe fn prepare_native_focus(base:usize,scene:&Scene,nodes:&[(usize,usize)],st
         };
         let id=word(p,0x134);
         let active=word(p,0x180);
-        let pass=id.is_some()&&Some(p)!=icon_from_tree(&tree)&&
+        let normal_key=MENU_PAIRS.get().and_then(|rs|rs.iter().find(|r|r.label==label)).map(|r|r.normal).or_else(||ICON_BY_LABEL.iter().find(|(l,_)|*l==label).map(|(_,k)|*k));
+        let pass=id.is_some()&&normal_key.and_then(|k|sprite_by_asset(&tree,ICON_BANK,k)).is_some_and(|n|p!=n)&&
             (active==Some(0)||active==Some(key));
         event(format!("PAUSE06 R35 FOCUS STOCK label={label:08x} key={key:08x} node={id:?} active={active:?} ok={pass}"));
         if !pass{return Ok(false);}
         stock_focus_widgets.push(p);
         if label==SETTINGS_LABEL{stock_focus_id=id;}
     }
-    let Some(p)=sprite_by_asset(nodes,ICON_BANK,ICON_SETTINGS_FOCUS)else{
+    let Some(p)=sprite_by_asset(nodes,ICON_BANK,settings_asset(true))else{
         sprite_inventory("DETACHED_FOCUS_CANDIDATES",nodes);
         event(format!("PAUSE06 R35 FOCUS SKIP stage={stage} detached selected sprite missing or ambiguous"));
         return Ok(false);
@@ -1097,14 +1192,14 @@ unsafe fn prepare_native_focus(base:usize,scene:&Scene,nodes:&[(usize,usize)],st
     if p==normal||stock.identities.contains(&p)||stock_focus_widgets.contains(&p)||class(base,p)!=Some(ICON_CLASS)||
         stock_focus_id.is_none()||word(p,0x134)!=stock_focus_id||
         (after_init&&active!=Some(0))||
-        (!after_init&&active!=Some(0)&&active!=Some(ICON_SETTINGS_FOCUS)){
+        (!after_init&&active!=Some(0)&&active!=Some(settings_asset(true))){
         event(format!("PAUSE06 R35 FOCUS SKIP stage={stage} detached selected sprite ownership/state"));
         return Ok(false);
     }
     if !replace_word(p+0x188,ICON_BANK,native_bank::BANK){
         return Err("R35 detached focus bank write failed; clone not inserted".into());
     }
-    if !replace_u32(p+0x190,ICON_SETTINGS_FOCUS,private_icons::FOCUS){
+    if !replace_u32(p+0x190,settings_asset(true),private_icons::FOCUS){
         let _=replace_word(p+0x188,native_bank::BANK,ICON_BANK);
         return Err("R35 detached focus key write failed; clone not inserted".into());
     }
@@ -1232,8 +1327,9 @@ unsafe fn add_entry(base:usize,scene:&Scene)->Result<(),String>{
     if preinit.iter().any(|&(p,_)|stock_tree.identities.contains(&p)){
         return Err("detached clone shares a stock widget before init".into());
     }
-    let mut icon_changed=prepare_native_icon(base,scene,&preinit,&stock_tree,false)?;
-    let mut focus_changed=prepare_native_focus(base,scene,&preinit,&stock_tree,false)?;
+    let allow_icons=menu_contract(base,scene);
+    let mut icon_changed=allow_icons && prepare_native_icon(base,scene,&preinit,&stock_tree,false)?;
+    let mut focus_changed=allow_icons && prepare_native_focus(base,scene,&preinit,&stock_tree,false)?;
     init(clone);
     let clone_tree=object_inventory(base,c)?;
     if icon_changed{log_native_icon("AFTER_INIT",&clone_tree.nodes);}
@@ -1246,22 +1342,32 @@ unsafe fn add_entry(base:usize,scene:&Scene)->Result<(),String>{
         return Err("post-sanitation clone still has stock-owned aliases".into());
     }
     event(format!("PAUSE06 CLONE OWNERSHIP PASS nodes={} separated_fields={}",clone_tree.nodes.len(),separated));
-    if !icon_changed{
+    // Init can rebuild either sprite. Re-read the detached tree instead of
+    // trusting a successful pre-init write after ownership separation.
+    let normal_live=icon_from_tree(&rebuilt.nodes).is_some_and(|p|
+        ptr(p,0x188)==Some(native_bank::BANK) && word(p,0x190)==Some(private_icons::NORMAL));
+    let focus_live=sprite_by_asset(&rebuilt.nodes,native_bank::BANK,private_icons::FOCUS).is_some();
+    if allow_icons && !normal_live {
         icon_changed=prepare_native_icon(base,scene,&rebuilt.nodes,&stock_tree,true)?;
     }
     // Recheck after the existing native initialization. A second write is
     // permitted only if the independent selected sprite is still unresolved.
-    if !focus_changed{
+    if allow_icons && !focus_live{
         focus_changed=prepare_native_focus(base,scene,&rebuilt.nodes,&stock_tree,true)?;
     }
     if focus_changed && sprite_by_asset(&rebuilt.nodes,native_bank::BANK,private_icons::FOCUS).is_none(){
         event("PAUSE06 R35 FOCUS SKIP initialization replaced selected property".into());
     }
+    let normal_ok=icon_from_tree(&rebuilt.nodes).is_some_and(|p|ptr(p,0x188)==Some(native_bank::BANK)
+        &&word(p,0x190)==Some(private_icons::NORMAL));
+    let focus_ok=sprite_by_asset(&rebuilt.nodes,native_bank::BANK,private_icons::FOCUS).is_some();
+    event(format!("PAUSE06 MAR3 A767 ICON normal={normal_ok} focus={focus_ok} bank_live={} scene={}",native_bank::live(base),scene.seq));
     sprite_inventory("DETACHED_FINAL",&rebuilt.nodes);
     let texts:Vec<usize>=clone_tree.nodes.iter().filter_map(|&(p,k)|(k==TEXT_WIDGET&&word(p,0x198)==Some(SETTINGS_LABEL)).then_some(p)).collect();
     if texts.len()!=1{return Err("clone label widget ambiguous".into());}
     let text=texts[0];
     if ptr(text,0x190)!=Some(0){return Err("clone has private literal text buffer; not overwritten".into());}
+    event(format!("PAUSE06 MAR3 A772 ICON normal={normal_ok} focus={focus_ok} label=plain scene={}",scene.seq));
     if !replace_u32(text+0x198,SETTINGS_LABEL,ACH_LABEL){return Err("clone label write failed".into());}
 
     type Assign=unsafe extern "system" fn(*mut c_void,*mut c_void,u32);
@@ -1386,7 +1492,91 @@ fn route_focus_state(base:usize,scene:&Scene)->route_policy::FocusState{
 }
 // This is a read-only poll. The earlier ACTIVE flag tracks a short native
 // lifecycle, not whether the pause widgets are still resident.
-fn poll_route_focus(){
+// The landing callback is transient. Use the verified resident sidebar and
+// its current focus path, not ACTIVE/READY. Expire the publication in C++.
+// Sidebar residency is independent of the transient selected-row path.
+pub(super) fn trophy_sidebar_present()->bool {
+    let Some(scene)=current_scene() else{return false;};
+    let base=BASE.load(O);
+    if !group_still_owned(base,&scene){return false;}
+    let mut entries=scene.buttons.iter().filter(|b|b.label==ACH_LABEL);
+    let Some(entry)=entries.next() else{return false;};
+    let mut settings=scene.buttons.iter().filter(|b|b.label==SETTINGS_LABEL);
+    let Some(stock)=settings.next() else{return false;};
+    entries.next().is_none() && settings.next().is_none()
+        && entry.index.checked_add(1)==Some(stock.index)
+        && row_is_live(base,&scene,entry) && row_is_live(base,&scene,stock)
+        && group_still_owned(base,&scene)
+}
+pub(super) fn native_scene_state()->Option<i32>{
+    trophy_selection(current_scene()?)
+}
+
+// None means no verified selection. One lock collision may skip a tick.
+// Selection may be cleared by Alt+Tab while the native sidebar remains alive.
+// This witness is read-only and never authorizes routing or input.
+pub(super) fn pat4_sidebar_live(seq:usize)->Result<bool,()> {
+    if seq==0{return Ok(false);}
+    let scene=match SCENE.try_lock(){
+        Ok(g)=>g.as_ref().cloned(),
+        Err(std::sync::TryLockError::WouldBlock)=>return Err(()),
+        Err(_)=>return Ok(false),
+    };
+    let Some(scene)=scene else{return Ok(false)};
+    let base=BASE.load(O);
+    Ok(scene.seq==seq && pat13_landing_live(&scene) && group_still_owned(base,&scene)
+        && scene.buttons.iter().any(|b|b.label==ACH_LABEL && row_is_live(base,&scene,b))
+        && scene.buttons.iter().any(|b|b.label==SETTINGS_LABEL && row_is_live(base,&scene,b)))
+}
+
+pub(super) fn pat2_selection()->Result<Option<(usize,bool)>,()> {
+    let scene=match SCENE.try_lock(){
+        Ok(g)=>g.as_ref().cloned(),
+        Err(std::sync::TryLockError::WouldBlock)=>return Err(()),
+        Err(_)=>return Ok(None),
+    };
+    let Some(scene)=scene else{return Ok(None)};
+    let seq=scene.seq;
+    // Visual-only fallback when the selection path is temporarily cleared.
+    // The live page and both adjacent rows remain mandatory; pixel sampling
+    // determines the actual highlight, never this fallback.
+    if let Some(state)=trophy_selection(scene.clone()){return Ok(Some((seq,state==2)));}
+    let base=BASE.load(O);
+    if !pat13_landing_live(&scene)||!group_still_owned(base,&scene){return Ok(None);}
+    let mut entries=scene.buttons.iter().filter(|b|b.label==ACH_LABEL);
+    let mut settings=scene.buttons.iter().filter(|b|b.label==SETTINGS_LABEL);
+    let (Some(entry),Some(stock))=(entries.next(),settings.next())else{return Ok(None);};
+    if entries.next().is_some()||settings.next().is_some()||entry.index.checked_add(1)!=Some(stock.index)||!row_is_live(base,&scene,entry)||!row_is_live(base,&scene,stock){return Ok(None);}
+    Ok(Some((seq,false)))
+}
+
+fn pat13_page_enter(page:u32) {
+    let previous=PAT13_PAGE.swap(page,O);
+    if previous!=page {event(format!("PAT13 PAGE previous={previous:08x} current={page:08x} landing={}",page==LANDING));}
+}
+fn pat13_landing_live(scene:&Scene)->bool {
+    PAT13_PAGE.load(O)==LANDING && word(scene.host,0x188)==Some(LANDING)
+}
+
+fn trophy_selection(scene:Scene)->Option<i32>{
+    if !pat13_landing_live(&scene){return None;}
+    let base=BASE.load(O);
+    if !group_still_owned(base,&scene){return None;}
+    let mut entries=scene.buttons.iter().filter(|b|b.label==ACH_LABEL);
+    let entry=entries.next()?;
+    if entries.next().is_some() || !row_is_live(base,&scene,entry){return None;}
+    let mut settings=scene.buttons.iter().filter(|b|b.label==SETTINGS_LABEL);
+    let stock=settings.next()?;
+    if settings.next().is_some() || entry.index.checked_add(1)!=Some(stock.index) || !row_is_live(base,&scene,stock){return None;}
+    let selected=exact_selected_id(base,&scene)?;
+    let mut rows=scene.buttons.iter().filter(|b|word(b.node,0x134)==Some(selected));
+    let row=rows.next()?;
+    if rows.next().is_some() || !row_is_live(base,&scene,row){return None;}
+    if !group_still_owned(base,&scene) || exact_selected_id(base,&scene)!=Some(selected){return None;}
+    Some(if row.node==entry.node{2}else{1})
+}
+
+pub(super) fn poll_route_focus(){
     let Some(scene)=current_scene()else{return;};
     let base=BASE.load(O);
     let selected=selected_clone(base,&scene);
@@ -1562,3 +1752,32 @@ unsafe fn report_stock_classes(base:usize,root:usize){
         }
     }
 }
+
+// PAT1: observational only. No new hooks, native calls or memory writes.
+fn pat_poll(last: &mut String) {
+    let scene = match SCENE.try_lock() {
+        Ok(g) => g.as_ref().cloned(),
+        Err(_) => return, // contention is not a disappearance
+    };
+    let state = if let Some(scene) = scene {
+        let base = BASE.load(O);
+        if !group_still_owned(base, &scene) {
+            format!("scene={} tree_unverified", scene.seq)
+        } else {
+            let live = scene.buttons.iter().filter(|r| row_is_live(base,&scene,r)).count();
+            let selected = exact_selected_id(base,&scene);
+            let mut matches = scene.buttons.iter().filter(|r| row_is_live(base,&scene,r) && selected.is_some() && word(r.node,0x134)==selected);
+            let row = matches.next().map(|r| (r.index,r.label));
+            let row = if matches.next().is_some() {None} else {row};
+            let stable = exact_selected_id(base,&scene)==selected && group_still_owned(base,&scene);
+            if !stable {return;}
+            format!("scene={} live_rows={}/{} selected_id={selected:?} row_index_label={row:?} {}",scene.seq,live,scene.buttons.len(),snapshot(base,&scene))
+        }
+    } else { "no_published_tree".to_string() };
+    if *last != state {
+        log(&format!("PAT1 t_ms={} native_sample {}",clock_ms(),state));
+        *last=state;
+    }
+}
+
+pub(super) fn pat_visual(message: &str) { event(format!("PAT1 t_ms={} visual {}",clock_ms(),message)); }

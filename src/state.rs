@@ -58,7 +58,33 @@ impl Progress {
 }
 #[path="storage.rs"]
 mod storage;
-pub fn dir() -> PathBuf { storage::dir() }
+static DATA_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+pub fn set_data_dir(path: PathBuf) {
+    let _ = DATA_DIR.set(path);
+}
+pub fn dir() -> PathBuf {
+    if let Some(p) = DATA_DIR.get() {
+        return p.clone();
+    }
+    #[cfg(windows)]
+    {
+        storage::dir()
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(p) = std::env::var_os("VICTORY_ACH_DIR") {
+            if !p.is_empty() {
+                return PathBuf::from(p);
+            }
+        }
+        let mut folder = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+            .unwrap_or_else(|| PathBuf::from("."));
+        folder.extend(["Meritline", "Achievements"]);
+        folder
+    }
+}
 pub fn file() -> PathBuf { let mut path=dir();path.push("progress.txt");path }
 
 // Small bounded structural decoder. It recognizes the event schema, rather than

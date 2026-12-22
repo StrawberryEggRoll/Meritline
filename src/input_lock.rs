@@ -36,16 +36,175 @@ static NATIVE_OVERLAY:AtomicBool=AtomicBool::new(false);
 static CONFIRM_EDGES:AtomicUsize=AtomicUsize::new(0);
 static CONFIRM_PADS:[AtomicUsize;4]=[AtomicUsize::new(0),AtomicUsize::new(0),AtomicUsize::new(0),AtomicUsize::new(0)];
 static CONFIRM_SDL:AtomicUsize=AtomicUsize::new(0);
+static MOUSE_EVENT:AtomicUsize=AtomicUsize::new(0);
+static MOUSE_RAW:AtomicUsize=AtomicUsize::new(0);
+static MOUSE_DISPATCH:AtomicUsize=AtomicUsize::new(0);
+// One shared mouse transaction across polling and queued host events.
+static MOUSE_HANDOFF:Mutex<Option<Instant>>=Mutex::new(None);
+fn mouse_handoff_start(){
+    if let Ok(mut t)=MOUSE_HANDOFF.lock(){*t=Some(Instant::now());}
+}
+fn mouse_handoff_active()->bool{
+    if !native_foreground(){if let Ok(mut t)=MOUSE_HANDOFF.lock(){*t=None;}return false;}
+    if pat22_guard() || PAT21_PRESS.load(Ordering::Acquire)||PAT21_PENDING.load(Ordering::Acquire){return true;}
+    let Ok(mut t)=MOUSE_HANDOFF.lock() else{return false;};
+    if let Some(last)=*t{
+        if unsafe{GetAsyncKeyState(1)}<0 {*t=Some(Instant::now());return true;}
+        if last.elapsed()<Duration::from_millis(350){return true;}
+        *t=None;
+    }
+    false
+}
+pub(super) fn suppress_entry_mouse()->bool{mouse_handoff_active()}
 static CONFIRM_MOUSE:AtomicUsize=AtomicUsize::new(0);
 static CONFIRM_ENTER:AtomicUsize=AtomicUsize::new(0);
 static SDL_MOUSE:AtomicUsize=AtomicUsize::new(0);
 static SDL_EVENT:AtomicUsize=AtomicUsize::new(0);
 static DESKTOP_SCAN:AtomicBool=AtomicBool::new(false);
 static CONFIRM_SDL_OWNER:AtomicUsize=AtomicUsize::new(0);
+// PAT21: dedicated message pump, foreground-only hook and atomic callback.
+static PAT21_INIT:OnceLock<()>=OnceLock::new();
+static PAT21_ELIGIBLE:AtomicBool=AtomicBool::new(false);
+static PAT21_PRESS:AtomicBool=AtomicBool::new(false);
+static PAT21_PENDING:AtomicBool=AtomicBool::new(false);
+// PAT22: mouse-only transition ownership; no waiting or logging in callback.
+static PAT22_UNTIL:AtomicUsize=AtomicUsize::new(0);
+static PAT22_OWNED:AtomicBool=AtomicBool::new(false);
+static PAT22_OVERLAY:AtomicBool=AtomicBool::new(false);
+fn pat22_guard()->bool {
+    let until=PAT22_UNTIL.load(Ordering::Acquire);
+    until!=0 && (unsafe{pat21_clock()} as usize)<until
+}
+fn pat22_extend(ms:usize){
+    PAT22_UNTIL.fetch_max((unsafe{pat21_clock()} as usize).saturating_add(ms),Ordering::AcqRel);
+}
+// PAT23: physical screen point must belong to the game client.
+static PAT23_EXTERNAL:AtomicBool=AtomicBool::new(false);
+fn pat23_inside(point:POINT)->bool {
+    let w=NATIVE_WINDOW.load(Ordering::Acquire) as HANDLE;
+    if w.is_null(){return false;}
+    unsafe {
+        let mut r=RECT{left:0,top:0,right:0,bottom:0};
+        let mut local=POINT{x:point.x,y:point.y};
+        if GetClientRect(w,&mut r)==0 || pat23_screen_to_client(w,&mut local)==0{return false;}
+        if local.x<r.left || local.x>=r.right || local.y<r.top || local.y>=r.bottom{return false;}
+        let hit=pat23_window_from_point(point);
+        !hit.is_null() && (hit==w || pat23_is_child(w,hit)!=0)
+    }
+}
+fn pat23_cursor_inside()->bool {
+    let mut p=POINT{x:0,y:0};
+    (unsafe{pat23_get_cursor(&mut p)!=0}) && pat23_inside(p)
+}
+static PAT21_STAMP:AtomicUsize=AtomicUsize::new(0);
+static PAT24_FG:AtomicBool=AtomicBool::new(false);
+#[link(name="user32")]
+extern "system" {
+    #[link_name="GetCursorPos"] fn pat23_get_cursor(p:*mut POINT)->i32;
+    #[link_name="ScreenToClient"] fn pat23_screen_to_client(w:HANDLE,p:*mut POINT)->i32;
+    #[link_name="WindowFromPoint"] fn pat23_window_from_point(p:POINT)->HANDLE;
+    #[link_name="IsChild"] fn pat23_is_child(parent:HANDLE,child:HANDLE)->i32;
+    fn SetWindowsHookExW(id:i32, callback:unsafe extern "system" fn(i32,usize,isize)->isize, module:HANDLE, thread:u32)->HANDLE;
+    fn CallNextHookEx(hook:HANDLE,code:i32,wparam:usize,lparam:isize)->isize;
+    fn UnhookWindowsHookEx(hook:HANDLE)->i32;
+    #[link_name="PeekMessageW"]
+    fn pat21_peek(msg:*mut c_void,window:HANDLE,min:u32,max:u32,remove:u32)->i32;
+}
+#[link(name="kernel32")]
+extern "system" { #[link_name="GetTickCount64"] fn pat21_clock()->u64; }
+fn pat21_live()->bool {
+    native_foreground() && NATIVE_ARMED.load(Ordering::Acquire)
+        && PAT21_ELIGIBLE.load(Ordering::Acquire)
+        && (unsafe{pat21_clock()} as usize).wrapping_sub(PAT21_STAMP.load(Ordering::Acquire))<100
+}
+unsafe extern "system" fn pat21_mouse(code:i32,wparam:usize,lparam:isize)->isize{
+    if code==0 && lparam!=0 && native_foreground() && (wparam==0x201 || wparam==0x202) {
+        let flags=std::ptr::read_unaligned((lparam as *const u8).add(12).cast::<u32>());
+        if flags&1==0 {
+            if wparam==0x202 {
+                if PAT23_EXTERNAL.swap(false,Ordering::AcqRel){return CallNextHookEx(std::ptr::null_mut(),code,wparam,lparam);}
+                // Match a captured down even if the pointer moved outside before release.
+                if PAT21_PRESS.swap(false,Ordering::AcqRel){return 1;}
+            }
+            if wparam==0x201 {
+                let point=std::ptr::read_unaligned(lparam as *const POINT);
+                let outside=!pat23_inside(point);
+                PAT23_EXTERNAL.store(outside,Ordering::Release);
+                if outside{return CallNextHookEx(std::ptr::null_mut(),code,wparam,lparam);}
+            }
+            if wparam==0x201 && (pat22_guard() || PAT21_PRESS.load(Ordering::Acquire)) {
+                PAT21_PRESS.store(true,Ordering::Release);
+                return 1;
+            }
+            if wparam==0x201 && pat21_live(){
+                if !PAT21_PRESS.swap(true,Ordering::AcqRel){
+                    pat22_extend(500);
+                    PAT21_PENDING.store(true,Ordering::Release);
+                }
+                return 1;
+            }
+        }
+    }
+    CallNextHookEx(std::ptr::null_mut(),code,wparam,lparam)
+}
+fn pat21_install(){
+    PAT21_INIT.get_or_init(||{
+        let _=std::thread::Builder::new().name("meritline-mouse".into()).spawn(||{
+            let mut hook:HANDLE=std::ptr::null_mut();
+            let mut retry=Instant::now();
+            loop {
+                let fg=native_foreground();
+                let want=fg && (pat21_live() || pat22_guard() || PAT21_PRESS.load(Ordering::Acquire) || PAT21_PENDING.load(Ordering::Acquire) || (PAT22_OWNED.load(Ordering::Acquire) && PAT22_OVERLAY.load(Ordering::Acquire)));
+                if !want && !hook.is_null(){
+                    if unsafe{UnhookWindowsHookEx(hook)}!=0 {hook=std::ptr::null_mut();log("PAT24 MOUSE hook removed");}
+                }
+                if !fg {retry=Instant::now();PAT23_EXTERNAL.store(false,Ordering::Release);PAT21_PRESS.store(false,Ordering::Release);PAT21_PENDING.store(false,Ordering::Release);PAT22_UNTIL.store(0,Ordering::Release);PAT22_OWNED.store(false,Ordering::Release);PAT22_OVERLAY.store(false,Ordering::Release);}
+                if want && hook.is_null() && Instant::now()>=retry {
+                    hook=unsafe{SetWindowsHookExW(14,pat21_mouse,GetModuleHandleW(std::ptr::null()),0)};
+                    retry=Instant::now()+Duration::from_millis(250);
+                    if !hook.is_null(){log("PAT24 MOUSE hook installed");}
+                }
+                // Win64 MSG fits in this aligned buffer. PeekMessage pumps sent hook messages.
+                let mut msg=[0usize;8];
+                for _ in 0..32 {if unsafe{pat21_peek(msg.as_mut_ptr().cast(),std::ptr::null_mut(),0,0,1)}==0{break;}}
+                std::thread::sleep(Duration::from_millis(if hook.is_null(){12}else{1}));
+            }
+        });
+    });
+}
 pub(super) fn native_context(window:HANDLE,armed:bool,overlay:bool){
+
+    if window as usize!=NATIVE_WINDOW.load(Ordering::Acquire){if let Ok(mut t)=MOUSE_HANDOFF.lock(){*t=None;}}
     NATIVE_WINDOW.store(window as usize,Ordering::Release);
+    let _=mouse_handoff_active();
     NATIVE_ARMED.store(armed&&installed(),Ordering::Release);
     NATIVE_OVERLAY.store(overlay&&installed(),Ordering::Release);
+    let fg=native_foreground();
+    let previous=PAT24_FG.swap(fg,Ordering::AcqRel);
+    if fg && !previous {
+        // Rebuild the live focus witness before publishing mouse eligibility.
+        super::pause_lifecycle::poll_route_focus();
+        log("PAT24 FOCUS input resumed");
+    } else if !fg && previous {
+        PAT21_ELIGIBLE.store(false,Ordering::Release);
+        log("PAT24 FOCUS input suspended");
+    }
+    let was_overlay=PAT22_OVERLAY.swap(overlay,Ordering::AcqRel);
+    if was_overlay && !overlay && PAT22_OWNED.swap(false,Ordering::AcqRel) && native_foreground(){
+        pat22_extend(300);
+        log("PAT24 MOUSE close guard 300ms");
+    }
+    if PAT21_PENDING.swap(false,Ordering::AcqRel) && native_foreground() && armed && !overlay {
+        let accepted=super::pause_lifecycle::confirm_native_input(4,"PAT24-low-level-mouse",true);
+        if accepted {PAT22_OWNED.store(true,Ordering::Release);pat22_extend(500);mouse_handoff_start();log("PAT24 MOUSE open guard 500ms");}
+        log(if accepted{"PAT24 MOUSE press routed"}else{"PAT24 MOUSE press rejected by live validation"});
+    }
+    let eligible=installed() && armed && !overlay && native_foreground()
+        && super::pause_lifecycle::native_scene_state()==Some(2);
+    PAT21_STAMP.store(unsafe{pat21_clock()} as usize,Ordering::Release);
+    PAT21_ELIGIBLE.store(eligible,Ordering::Release);
+    if eligible {pat21_install();}
+
 }
 // These are verified host controller paths, not global input hooks.
 // Retained native Hub sessions also keep the background game neutral,
@@ -71,6 +230,12 @@ fn confirm_sample(state:&AtomicUsize,down:bool,kind:usize,source:&str)->bool{
     }
     if !known{return false;}
     let fg=native_foreground();
+    // Host polling/event fallback must not route an external physical click.
+    // Suppress only the host copy; the low-level hook forwards the OS event.
+    if kind==4 && fg && NATIVE_ARMED.load(Ordering::Acquire) && (PAT23_EXTERNAL.load(Ordering::Acquire) || !pat23_cursor_inside()) {
+        state.store(2,Ordering::Release);
+        return true;
+    }
     if NATIVE_ARMED.load(Ordering::Acquire) && CONFIRM_EDGES.fetch_add(1,Ordering::Relaxed)<128{
         log(&format!("PAUSE06 R35 INPUT EDGE source={source} foreground={fg}"));
     }
@@ -79,6 +244,7 @@ fn confirm_sample(state:&AtomicUsize,down:bool,kind:usize,source:&str)->bool{
             super::pause_lifecycle::confirm_native_input(kind,source,fg));
     if accepted{
         state.store(2,Ordering::Release);
+        if kind==4 {mouse_handoff_start();}
         log(&format!("PAUSE06 R35 INPUT CONSUMED source={source}"));
     }
     accepted
@@ -114,13 +280,29 @@ fn escape_allowed(vk:u32)->bool {vk==0x1b && ESCAPE.load(Ordering::Acquire)}
 // Desktop paths share the controller's edge latch and verified route.
 fn desktop_confirm(mouse:bool,down:bool,source:&str)->bool{
     let (state,kind)=if mouse{(&CONFIRM_MOUSE,4)}else{(&CONFIRM_ENTER,3)};
+    if mouse && mouse_handoff_active(){if !down{state.store(0,Ordering::Release);}return true;}
     if !native_foreground(){if !down{state.store(0,Ordering::Release);}return false;}
     confirm_sample(state,down,kind,source)
+}
+// Event streams retain their own down/up ownership; polling must not
+// clear an event latch before the corresponding release is delivered.
+fn mouse_event_confirm(state:&AtomicUsize,down:bool,source:&str)->bool{
+    if mouse_handoff_active() || controller_gate(){
+        state.store(if down{2}else{0},Ordering::Release);
+        log(&format!("PAT17 MOUSE suppressed {source} down={down}"));
+        return true;
+    }
+    if !down {return state.swap(0,Ordering::AcqRel)==2 || super::pause_lifecycle::confirm_repeat(4);}
+    if !native_foreground(){return false;}
+    if state.load(Ordering::Acquire)==2{return true;}
+    let accepted=confirm_sample(state,true,4,source);
+    if accepted {log(&format!("PAT17 MOUSE captured {source}"));}
+    accepted
 }
 unsafe extern "C" fn sdl_mouse(x:*mut f32,y:*mut f32)->u32{
     let f:unsafe extern "C" fn(*mut f32,*mut f32)->u32=std::mem::transmute(SDL_MOUSE.load(Ordering::Acquire));
     let flags=f(x,y);
-    if desktop_confirm(true,flags&1!=0,"R45L-sdl-mouse"){flags&!1}else{flags}
+    if desktop_confirm(true,flags&1!=0,"R45L-sdl-mouse") || active(){flags&!1}else{flags}
 }
 unsafe extern "C" fn sdl_event(event:*mut c_void)->bool{
     let f:unsafe extern "C" fn(*mut c_void)->bool=std::mem::transmute(SDL_EVENT.load(Ordering::Acquire));
@@ -135,7 +317,7 @@ unsafe extern "C" fn sdl_event(event:*mut c_void)->bool{
         let enter=matches!(ty,0x300|0x301)&&matches!(std::ptr::read_unaligned(p.add(24).cast::<u32>()),40|88);
         if !mouse&&!enter{return true;}
         let down=matches!(ty,0x401|0x300);
-        if !desktop_confirm(mouse,down,if mouse{"R45L-sdl-event-mouse"}else{"R45L-sdl-event-enter"}){return true;}
+        if !(if mouse {mouse_event_confirm(&MOUSE_EVENT,down,"PAT17-sdl-event") || active()} else {desktop_confirm(false,down,"R45L-sdl-event-enter")}){return true;}
     }
     false
 }
@@ -143,7 +325,7 @@ unsafe extern "system" fn key(vk:i32)->i16 {
     let f:unsafe extern "system" fn(i32)->i16=std::mem::transmute(ORIG_KEY.load(Ordering::Acquire));
     if active()&&!escape_allowed(vk as u32){COUNT_KEY.fetch_add(1,Ordering::Relaxed);return 0;}
     let value=f(vk);
-    if matches!(vk,1|13)&&desktop_confirm(vk==1,value<0,if vk==1{"R45L-win-mouse"}else{"R45L-win-enter"}){0}else{value}
+    if matches!(vk,1|13)&&desktop_confirm(vk==1,value<0 || (vk==1 && value&1!=0),if vk==1{"R45L-win-mouse"}else{"R45L-win-enter"}){0}else{value}
 }
 unsafe extern "system" fn pad(index:u32,out:*mut XINPUT_STATE)->u32 {
     let f:unsafe extern "system" fn(u32,*mut XINPUT_STATE)->u32=std::mem::transmute(ORIG_PAD.load(Ordering::Acquire));
@@ -196,8 +378,15 @@ fn filter_raw(data:&mut [u8],allow_escape:bool){
 unsafe extern "system" fn raw(h:HANDLE,cmd:u32,data:*mut c_void,size:*mut u32,header:u32)->u32 {
     let f:unsafe extern "system" fn(HANDLE,u32,*mut c_void,*mut u32,u32)->u32=std::mem::transmute(ORIG_RAW.load(Ordering::Acquire));
     let r=f(h,cmd,data,size,header);
-    if active()&&cmd==0x10000003&&header==24&&!data.is_null()&&r>=24&&r<=1024*1024 {
+    if cmd==0x10000003&&header==24&&!data.is_null()&&r>=24&&r<=1024*1024 {
         let packet=std::slice::from_raw_parts_mut(data.cast::<u8>(),r as usize);
+        if packet.len()>=48 && u32::from_le_bytes(packet[0..4].try_into().unwrap())==0 && u32::from_le_bytes(packet[4..8].try_into().unwrap())>=48 {
+            let mut flags=u16::from_le_bytes(packet[28..30].try_into().unwrap());
+            if flags&1!=0 && mouse_event_confirm(&MOUSE_RAW,true,"PAT17-raw") {flags&=!1;}
+            if flags&2!=0 && mouse_event_confirm(&MOUSE_RAW,false,"PAT17-raw") {flags&=!2;}
+            packet[28..30].copy_from_slice(&flags.to_le_bytes());
+        }
+        if !active(){return r;}
         match u32::from_le_bytes(packet[0..4].try_into().unwrap()) {0|1=>{COUNT_RAW.fetch_add(1,Ordering::Relaxed);},2=>{COUNT_RAW_HID.fetch_add(1,Ordering::Relaxed);},_=>{}}
         filter_raw(packet,ESCAPE.load(Ordering::Acquire));
     }
@@ -205,6 +394,10 @@ unsafe extern "system" fn raw(h:HANDLE,cmd:u32,data:*mut c_void,size:*mut u32,he
 }
 unsafe extern "system" fn dispatch(m:*const MSG)->isize {
     let f:unsafe extern "system" fn(*const MSG)->isize=std::mem::transmute(ORIG_DISPATCH.load(Ordering::Acquire));
+    if !m.is_null() && (*m).hwnd as usize==NATIVE_WINDOW.load(Ordering::Acquire) {
+        let msg=(*m).message;
+        if matches!(msg,0x201|0x202|0x203) && mouse_event_confirm(&MOUSE_DISPATCH,msg!=0x202,"PAT17-dispatch") {return 0;}
+    }
     if !m.is_null()&&active()&&(*m).hwnd as usize==GAME.load(Ordering::Acquire){
         let msg=(*m).message;
         // Only input directed to the game window. Preserve release, close, focus,

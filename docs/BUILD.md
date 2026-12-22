@@ -13,3 +13,21 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Build.ps1
 The build compiles the helper, embeds it into the Rust DLL, runs Rust tests, then outputs `dist/Achievements.dll`. No WebView2 initialization inside LARP. The generated helper and copied embedding resources in `src/isolated_assets/` are ignored by Git; the WAV inputs in `assets/audio/` are tracked. The release DLL embeds the supplied assets; **do not redistribute it until you have verified redistribution rights for every embedded asset**.
 
 Windows compilation and in-game testing are required for this consolidated build. Keep your known-good DLL outside the mods folder. Close the game before replacing the DLL.
+
+---
+
+# Building Meritline for Linux (`x86_64-unknown-linux-gnu` / PengVIn ABI 2.5)
+
+No external crate dependencies or WebView2 SDK are required on Linux.
+
+```sh
+cargo build --release --target x86_64-unknown-linux-gnu
+```
+
+Verify the `pengvin_mod_v2` symbol is exported:
+
+```sh
+nm -D target/x86_64-unknown-linux-gnu/release/libachievements.so | grep pengvin_mod_v2
+```
+
+Drop `target/x86_64-unknown-linux-gnu/release/libachievements.so` into PengVIn's `asi` folder (`config.toml`: `[dev] asi = "/path/to/asi"`).
