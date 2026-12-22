@@ -77,6 +77,8 @@ fn guest_view_valid(view_base: usize, p: usize) -> bool {
         read::<32>(p).is_some_and(|r| {
             #[cfg(windows)]
             { &r[..4] == b"vVIE" }
+            // Linux / PengVIn: `b"vVIE"` is a Windows translator-specific magic tag;
+            // PengVIn's guest view pool stores a non-zero descriptor record at offset 0.
             #[cfg(not(windows))]
             { r != [0u8; 32] }
         })

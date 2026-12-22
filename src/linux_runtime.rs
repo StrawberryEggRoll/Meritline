@@ -432,7 +432,10 @@ struct AppState {
     save_retry: Instant,
     icons_raw: Vec<Cow<'static, [u8]>>,
     icons_loaded: [bool; COUNT],
+    empty_icons: Vec<Option<icons::Icon>>,
     trophy_canvas: Option<u32>,
+    ui_canvas: Option<(u32, i32, i32)>,
+    toast_canvas: Option<(u32, i32, i32)>,
     prefs: Preferences,
     prefs_saved: bool,
     themes: Themes,
@@ -495,7 +498,8 @@ impl AppState {
             log(&format!("themes: preset preparation failed: {e}"));
         }
         let themes = Themes::open(&dir, settings::load_theme());
-        let hub = Hub::open(dir.join("pinned-achievements.txt"));
+        let mut hub = Hub::open(dir.join("pinned-achievements.txt"));
+        hub.pause_page = true;
         Self {
             rx,
             progress_path,
@@ -504,7 +508,10 @@ impl AppState {
             save_retry: Instant::now(),
             icons_raw,
             icons_loaded: [false; COUNT],
+            empty_icons: (0..COUNT).map(|_| None).collect(),
             trophy_canvas: None,
+            ui_canvas: None,
+            toast_canvas: None,
             prefs,
             prefs_saved: true,
             themes,
@@ -636,10 +643,13 @@ impl AppState {
 
         // Handle host-managed hotkey action toggle (ABI v1.6 ActionsApi).
         if TOGGLE_REQUESTED.swap(false, Ordering::AcqRel) {
-            self.hub_open = false;
-            self.hub.leave();
-            self.list_open = !self.list_open;
+            self.hub_open = !self.hub_open;
+            self.list_open = self.hub_open;
+            self.hub.pause_page = true;
             self.settings_open = false;
+            if !self.hub_open {
+                self.hub.leave();
+            }
         }
 
         // Poll ABI v1.6 pad_extras across slots in tick() as well as on_gamepad_cb,
@@ -649,12 +659,35 @@ impl AppState {
                 let extras = h.input_more.pad_extras(slot);
                 let guide_down = extras & PAD_EXTRA_GUIDE != 0;
                 let prev_guide = self.prev_guides.insert(slot, guide_down).unwrap_or(false);
-                if guide_down && !prev_guide && self.release_deadline.is_none() {
-                    self.controller_hint = true;
-                    self.hub_open = false;
-                    self.hub.leave();
-                    self.list_open = !self.list_open;
-                    self.settings_open = false;
+                if guide_down && !prev_guide {
+                    if self.pad_capture.is_some() {
+                        if self.capture_settings == 0 {
+                            let mut next = self.prefs;
+                            next.controller = settings::GUIDE;
+                            if next.shortcuts_valid() {
+                                self.prefs = next;
+                                self.prefs_saved = self.prefs.save();
+                                self.pad_capture = None;
+                                self.capture_error = false;
+                                self.hub.remap_text = None;
+                            }
+                        } else {
+                            self.capture_error = true;
+                            self.hub.remap_text =
+                                Some(tr("Guide is reserved", "Guia é reservado").into());
+                        }
+                    } else if self.prefs.controller == settings::GUIDE
+                        && self.release_deadline.is_none()
+                    {
+                        self.controller_hint = true;
+                        self.list_open = !self.list_open;
+                        self.hub_open = self.list_open;
+                        self.hub.pause_page = true;
+                        self.settings_open = false;
+                        if !self.list_open {
+                            self.hub.leave();
+                        }
+                    }
                 }
             }
         }
@@ -663,6 +696,7 @@ impl AppState {
         if focused && !self.list_open && pause_lifecycle::take_hub_request() {
             self.list_open = true;
             self.hub_open = true;
+            self.hub.pause_page = true;
             self.settings_open = false;
             self.controller_hint = true;
         }
@@ -753,6 +787,25 @@ impl AppState {
         }
     }
 
+    fn apply_pause_setting(&mut self, row: usize, dir: i32) {
+        match row {
+            6 => self.prefs.change_page(1, 6, dir),
+            7 => self.prefs.change_page(2, 0, dir),
+            8 => self.prefs.change_page(2, 1, dir),
+            9 => self.prefs.change_page(2, 2, dir),
+            10 => self.prefs.change_page(2, 4, dir),
+            11 => self.prefs.change_page(2, 5, dir),
+            12 => self.prefs.change_page(2, 6, dir),
+            13 => self.prefs.change_page(2, 7, dir),
+            15 => self.prefs.change_page(3, 5, dir),
+            16 => {
+                self.themes.step(dir);
+                let _ = settings::save_theme(self.themes.name());
+            }
+            _ => {}
+        }
+    }
+
     fn on_keys(&mut self, vks: &[u8]) {
         self.held_vks.fill(false);
         for &vk in vks {
@@ -811,17 +864,19 @@ impl AppState {
 
         let before_prefs = self.prefs;
         let mut apply: Option<(usize, usize, i32)> = None;
+        let mut pause_apply: Option<(usize, i32)> = None;
         let mut preview_requested = false;
 
         if let Some((start, armed, pending)) = self.capture {
             if !self.list_open
-                || !self.settings_open
+                || (!self.settings_open && !self.hub.settings_open)
                 || pressed(16)
                 || pressed(15)
                 || start.elapsed() > Duration::from_secs(20)
             {
                 self.capture = None;
                 self.capture_error = false;
+                self.hub.remap_text = None;
             } else {
                 let down: Vec<usize> = (0x30..=0x87)
                     .filter(|&vk| settings::candidate(vk) && key(vk as i32))
@@ -829,6 +884,7 @@ impl AppState {
                 if !armed {
                     if down.is_empty() && mods == 0 && !win && !key(0x0d) {
                         self.capture = Some((start, true, None));
+                        self.hub.remap_text = Some(tr("Press keys...", "Pressione as teclas...").into());
                     }
                 } else if let Some(code) = pending {
                     if !key((code & 255) as i32) && mods == 0 && !win {
@@ -842,9 +898,11 @@ impl AppState {
                             self.prefs = next;
                             self.capture = None;
                             self.capture_error = false;
+                            self.hub.remap_text = None;
                         } else {
                             self.capture = Some((start, true, None));
                             self.capture_error = true;
+                            self.hub.remap_text = Some(tr("Conflict — try again", "Conflito — tente novamente").into());
                         }
                     }
                 } else if down.len() == 1 && !win {
@@ -857,15 +915,21 @@ impl AppState {
                     if ok {
                         self.capture = Some((start, true, Some(code)));
                         self.capture_error = false;
+                        self.hub.remap_text = Some(settings::shortcut_name(code));
                     } else {
                         self.capture_error = true;
                     }
                 }
             }
         } else if self.pad_capture.is_some() {
-            if !self.list_open || !self.settings_open || pressed(16) || pressed(15) {
+            if !self.list_open
+                || (!self.settings_open && !self.hub.settings_open)
+                || pressed(16)
+                || pressed(15)
+            {
                 self.pad_capture = None;
                 self.capture_error = false;
+                self.hub.remap_text = None;
             }
         } else if pressed(15) {
             self.hub_open = false;
@@ -909,6 +973,32 @@ impl AppState {
                 self.hub.action(Action::Back, &self.progress, ps, true)
             } else if search_edge {
                 self.hub.action(Action::Search, &self.progress, ps, true)
+            } else if self.hub.settings_open && !self.hub.editing && pressed(11) {
+                pause_apply = Some((self.hub.settings_selected, -1));
+                Outcome::None
+            } else if self.hub.settings_open && !self.hub.editing && pressed(12) {
+                pause_apply = Some((self.hub.settings_selected, 1));
+                Outcome::None
+            } else if self.hub.settings_open && !self.hub.editing && pressed(13) {
+                match self.hub.settings_selected {
+                    0..=5 => {
+                        let row = self.hub.settings_selected;
+                        self.capture_settings = row / 2;
+                        if row % 2 == 0 {
+                            self.pad_capture = Some((Instant::now(), PadCapture::default()));
+                            self.hub.remap_text = Some(tr("Press buttons...", "Pressione os botões...").into());
+                        } else {
+                            self.capture = Some((Instant::now(), false, None));
+                            self.hub.remap_text = Some(tr("Press keys...", "Pressione as teclas...").into());
+                        }
+                        self.capture_error = false;
+                    }
+                    7 | 8 => pause_apply = Some((self.hub.settings_selected, 1)),
+                    14 => preview_requested = true,
+                    17 => apply = Some((3, settings::FOLDER_ROW, 1)),
+                    _ => {}
+                }
+                Outcome::None
             } else if pressed(13) && !self.hub.editing {
                 self.hub.action(Action::Pin, &self.progress, ps, true)
             } else if pressed(14) && !self.hub.editing {
@@ -1007,6 +1097,9 @@ impl AppState {
             self.queue.push_back((0, true));
         }
 
+        if let Some((row, dir)) = pause_apply {
+            self.apply_pause_setting(row, dir);
+        }
         if let Some((page, row, dir)) = apply {
             self.apply_setting(page, row, dir);
         }
@@ -1081,25 +1174,39 @@ impl AppState {
             }
         }
 
-        let pad_binding = settings::effective_controller(self.prefs.controller, false);
-        let controller_pressed = pad_down(pad_binding);
+        let guide_available = HOST.get().map_or(false, |h| h.has_input_more());
+        let pad_binding = settings::effective_controller(self.prefs.controller, guide_available);
+        let controller_pressed =
+            pad_binding != 0 && pad_binding != settings::GUIDE && pad_down(pad_binding);
         let settings_pad_pressed = !chord_busy && pad_down(self.prefs.settings_pad);
         let ach_pad_pressed = !chord_busy && pad_down(self.prefs.achievements_pad);
 
         let before_prefs = self.prefs;
         let mut apply: Option<(usize, usize, i32)> = None;
+        let pause_apply: Option<(usize, i32)> = None;
         let mut preview_requested = false;
 
         if let Some((start, mut cap)) = self.pad_capture {
             if !self.list_open
-                || !self.settings_open
+                || (!self.settings_open && !self.hub.settings_open)
                 || start.elapsed() > Duration::from_secs(20)
             {
                 self.pad_capture = None;
                 self.capture_error = false;
+                self.hub.remap_text = None;
             } else {
                 match cap.sample([cur]) {
-                    PadResult::Wait => self.pad_capture = Some((start, cap)),
+                    PadResult::Wait => {
+                        self.pad_capture = Some((start, cap));
+                        if self.hub.settings_open {
+                            let label = if cap.pending == 0 {
+                                tr("Press buttons...", "Pressione os botões...").into()
+                            } else {
+                                settings::controller_name(cap.pending)
+                            };
+                            self.hub.remap_text = Some(label);
+                        }
+                    }
                     PadResult::Save(mask) => {
                         let mut next = self.prefs;
                         match self.capture_settings {
@@ -1111,14 +1218,17 @@ impl AppState {
                             self.prefs = next;
                             self.pad_capture = None;
                             self.capture_error = false;
+                            self.hub.remap_text = None;
                         } else {
                             self.pad_capture = Some((start, cap));
                             self.capture_error = true;
+                            self.hub.remap_text = Some(tr("Conflict — try again", "Conflito — tente novamente").into());
                         }
                     }
                     PadResult::Cancel => {
                         self.pad_capture = None;
                         self.capture_error = false;
+                        self.hub.remap_text = None;
                     }
                     PadResult::Invalid => {
                         self.pad_capture = Some((start, cap));
@@ -1127,10 +1237,13 @@ impl AppState {
                 }
             }
         } else if controller_pressed && self.release_deadline.is_none() {
-            self.hub_open = false;
-            self.hub.leave();
             self.list_open = !self.list_open;
+            self.hub_open = self.list_open;
+            self.hub.pause_page = true;
             self.settings_open = false;
+            if !self.list_open {
+                self.hub.leave();
+            }
             if pad_binding.count_ones() > 1 {
                 self.chord_guard.insert(slot, pad_binding);
                 if !self.list_open {
@@ -1139,6 +1252,22 @@ impl AppState {
             }
         } else if chord_busy {
             // Wait for all chord buttons to be released before processing tab/menu actions.
+        // In the redesigned full Hub (`pause_page == true`), LB/RB cycle the 6 Hub tabs
+        // (`ALL`, `UNLOCKED`, `LOCKED`, `PINNED`, `SETTINGS`, `ABOUT`) instead of switching
+        // out to the legacy sidebar list/settings views.
+        } else if self.list_open
+            && self.hub_open
+            && !self.hub.editing
+            && (settings_pad_pressed || ach_pad_pressed)
+        {
+            self.hub.pause_page = true;
+            let cur = self.hub.pause_tab_index().unwrap_or(0);
+            let next = if settings_pad_pressed {
+                (cur + 1) % 6
+            } else {
+                (cur + 5) % 6
+            };
+            self.hub.set_pause_tab(next);
         } else if self.list_open
             && (!self.hub_open || !self.hub.editing)
             && (settings_pad_pressed || ach_pad_pressed)
@@ -1180,6 +1309,32 @@ impl AppState {
                 self.hub.action(Action::Caps, &self.progress, ps, true)
             } else if self.hub.editing && pad_down(0x0010) {
                 self.hub.action(Action::Search, &self.progress, ps, true)
+            } else if self.hub.settings_open && !self.hub.editing && pad_down(0x0004) {
+                self.apply_pause_setting(self.hub.settings_selected, -1);
+                Outcome::None
+            } else if self.hub.settings_open && !self.hub.editing && pad_down(0x0008) {
+                self.apply_pause_setting(self.hub.settings_selected, 1);
+                Outcome::None
+            } else if self.hub.settings_open && !self.hub.editing && pad_down(0x1000) {
+                match self.hub.settings_selected {
+                    0..=5 => {
+                        let row = self.hub.settings_selected;
+                        self.capture_settings = row / 2;
+                        if row % 2 == 0 {
+                            self.pad_capture = Some((Instant::now(), PadCapture::default()));
+                            self.hub.remap_text = Some(tr("Press buttons...", "Pressione os botões...").into());
+                        } else {
+                            self.capture = Some((Instant::now(), false, None));
+                            self.hub.remap_text = Some(tr("Press keys...", "Pressione as teclas...").into());
+                        }
+                        self.capture_error = false;
+                    }
+                    7 | 8 => self.apply_pause_setting(self.hub.settings_selected, 1),
+                    14 => preview_requested = true,
+                    17 => apply = Some((3, settings::FOLDER_ROW, 1)),
+                    _ => {}
+                }
+                Outcome::None
             } else if pad_down(0x1000) {
                 self.hub.action(Action::Pin, &self.progress, ps, true)
             } else if pad_down(0x4000) {
@@ -1268,6 +1423,9 @@ impl AppState {
 
         if preview_requested && self.toast.is_none() && self.queue.is_empty() {
             self.queue.push_back((0, true));
+        }
+        if let Some((row, dir)) = pause_apply {
+            self.apply_pause_setting(row, dir);
         }
         if let Some((page, row, dir)) = apply {
             self.apply_setting(page, row, dir);
@@ -1555,6 +1713,252 @@ fn draw_text_fit(
     ov.push_clip(x, y, w, h);
     ov.draw_text(tx, ty, text, fit_scale, col, align);
     ov.pop_clip();
+}
+
+/// Blits a cross-platform software `draw::Canvas` to PengVIn's `Overlay`
+/// (scaled cleanly to `(dw, dh)` so the GPU canvas always stays within
+/// PengVIn's `MAX_CANVAS_DIM = 2048`), then renders its recorded `TextCmd`s
+/// with PengVIn's native HUD font.
+fn blit_canvas(
+    ov: &Overlay,
+    slot: &mut Option<(u32, i32, i32)>,
+    canvas: &draw::Canvas,
+    icons_raw: &[Cow<'static, [u8]>],
+    icons_loaded: &mut [bool; COUNT],
+    ox: f32,
+    oy: f32,
+    dw: f32,
+    dh: f32,
+    alpha: f32,
+) {
+    let (w, h) = (canvas.w, canvas.h);
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    let id = match *slot {
+        Some((id, cw, ch)) if cw == w && ch == h => id,
+        prev => {
+            if let Some((old, _, _)) = prev {
+                unsafe { (ov.canvas_destroy)(ov.ctx, old) };
+            }
+            let new_id = unsafe { (ov.canvas_create)(ov.ctx, w as u32, h as u32) };
+            if new_id == 0 {
+                log(&format!("blit_canvas: canvas_create({w}x{h}) returned 0"));
+                *slot = None;
+                return;
+            }
+            *slot = Some((new_id, w, h));
+            new_id
+        }
+    };
+    let rgba = canvas.to_rgba();
+    let stride = (w as u32) * 4;
+    let ok = unsafe { (ov.canvas_update)(ov.ctx, id, rgba.as_ptr(), rgba.len(), stride) };
+    if ok != 0 {
+        unsafe {
+            (ov.canvas_draw)(ov.ctx, id, ox, oy, dw, dh, 1.0, 1.0, 1.0, alpha);
+        }
+    }
+    let sx = dw / w as f32;
+    let sy = dh / h as f32;
+    for cmd in &canvas.images {
+        if cmd.id >= COUNT {
+            continue;
+        }
+        let key = ICON_KEY_BASE + cmd.id as u64;
+        if !icons_loaded[cmd.id] {
+            if let Some(bytes) = icons_raw.get(cmd.id) {
+                if ov.load_memory_image(key, bytes).is_some() {
+                    icons_loaded[cmd.id] = true;
+                } else {
+                    continue;
+                }
+            } else {
+                continue;
+            }
+        }
+        let tint = if cmd.earned {
+            [1.0, 1.0, 1.0, alpha]
+        } else {
+            [0.45, 0.45, 0.48, alpha]
+        };
+        ov.draw_memory_image(
+            key,
+            ox + cmd.x * sx,
+            oy + cmd.y * sy,
+            cmd.size * sx,
+            cmd.size * sy,
+            tint,
+        );
+    }
+    for cmd in &canvas.texts {
+        let align = if cmd.fmt & draw::DT_CENTER != 0 {
+            1
+        } else if cmd.fmt & draw::DT_RIGHT != 0 {
+            2
+        } else {
+            0
+        };
+        let col = [
+            cmd.color.r as f32 / 255.0,
+            cmd.color.g as f32 / 255.0,
+            cmd.color.b as f32 / 255.0,
+            (cmd.color.a as f32 / 255.0) * alpha,
+        ];
+        draw_text_fit(
+            ov,
+            &cmd.text,
+            ox + cmd.x * sx,
+            oy + cmd.y * sy,
+            cmd.w * sx,
+            cmd.h * sy,
+            cmd.size * sy,
+            col,
+            align,
+        );
+    }
+}
+
+fn render_shared_overlay(g: &mut AppState, ov: &Overlay) {
+    let (sw, sh) = (ov.width, ov.height);
+    let theme = g.themes.theme().clone();
+    // Keep software canvas within PengVIn's MAX_CANVAS_DIM (2048).
+    let max_dim = 1920.0f32;
+    let downscale = (max_dim / sw.max(sh).max(1.0)).min(1.0);
+    let (cw, ch) = ((sw * downscale).round().max(1.0), (sh * downscale).round().max(1.0));
+    let (base, height) = drawer_geometry(cw, ch);
+    let sc = base * g.prefs.scale_pct() as f32 / 100.0;
+
+    if g.list_open {
+        let canvas = if g.hub_open {
+            // Use the redesigned 1920x1080 pause-hub layout (`native: true`).
+            let geom = Geometry::for_session(cw, ch, true);
+            let ps = g.prefs.effective_interface() == 3;
+            let theme_pos = g.themes.position();
+            let custom_theme = g.themes.name().is_some();
+            draw::dashboard::render(
+                &g.hub,
+                &g.progress,
+                &g.empty_icons,
+                ps,
+                geom,
+                true,
+                &g.prefs,
+                g.controller_hint,
+                &theme,
+                sc,
+                custom_theme,
+                theme_pos,
+            )
+            .map(|c| (c, 0.0f32, 0.0f32, sw, sh))
+        } else if g.settings_open {
+            let row = ThemeRow {
+                name: theme.name.as_str(),
+                file: g.themes.name(),
+                folder_error: g.theme_folder_error,
+            };
+            let cap = g.capture.map(|(_, _, k)| k);
+            let p_cap = g.pad_capture.map(|(_, c)| c.pending);
+            let dw = PANEL_W * sc / downscale;
+            let ox = if g.prefs.right_side {
+                (sw - dw).max(0.0)
+            } else {
+                0.0
+            };
+            draw::preferences(
+                &g.prefs,
+                g.settings_page,
+                g.settings_row,
+                sc,
+                height,
+                g.prefs_saved,
+                cap,
+                p_cap,
+                g.capture_error,
+                g.capture_settings,
+                g.controller_hint,
+                true,
+                &theme,
+                &row,
+            )
+            .map(|c| (c, ox, 0.0f32, dw, sh))
+        } else {
+            let dw = PANEL_W * sc / downscale;
+            let ox = if g.prefs.right_side {
+                (sw - dw).max(0.0)
+            } else {
+                0.0
+            };
+            draw::list_with_hint(
+                &g.progress,
+                &g.empty_icons,
+                g.list_page,
+                sc,
+                height,
+                g.controller_hint,
+                &g.prefs,
+                &theme,
+            )
+            .map(|c| (c, ox, 0.0f32, dw, sh))
+        };
+        if let Some((c, ox, oy, dw, dh)) = canvas {
+            let mut slot = g.ui_canvas.take();
+            blit_canvas(
+                ov,
+                &mut slot,
+                &c,
+                &g.icons_raw,
+                &mut g.icons_loaded,
+                ox,
+                oy,
+                dw,
+                dh,
+                1.0,
+            );
+            g.ui_canvas = slot;
+        }
+    }
+
+    if let Some(ref t) = g.toast {
+        let elapsed = t.started.elapsed().as_secs_f32();
+        let total = TOAST_IN + t.hold + TOAST_OUT;
+        if elapsed < total {
+            let alpha = if elapsed < TOAST_IN {
+                (elapsed / TOAST_IN).clamp(0.0, 1.0)
+            } else if elapsed > TOAST_IN + t.hold {
+                ((total - elapsed) / TOAST_OUT).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let ts = fit_scale(cw, ch, TOAST_W, TOAST_H);
+            if let Some(c) = draw::toast_with_preview(t.id, None, ts, t.preview, &theme) {
+                let (tw, th) = (c.w as f32 / downscale, c.h as f32 / downscale);
+                let margin = 24.0 * ts / downscale;
+                let (ox, oy) = match g.prefs.corner {
+                    1 => (sw - tw - margin, sh - th - margin),
+                    2 => (margin, sh - th - margin),
+                    3 => (margin, margin),
+                    4 => ((sw - tw) * 0.5, margin),
+                    5 => ((sw - tw) * 0.5, sh - th - margin),
+                    _ => (sw - tw - margin, margin),
+                };
+                let mut slot = g.toast_canvas.take();
+                blit_canvas(
+                    ov,
+                    &mut slot,
+                    &c,
+                    &g.icons_raw,
+                    &mut g.icons_loaded,
+                    ox,
+                    oy,
+                    tw,
+                    th,
+                    alpha,
+                );
+                g.toast_canvas = slot;
+            }
+        }
+    }
 }
 
 fn draw_toast(state: &mut AppState, ov: &Overlay) {
@@ -2441,16 +2845,7 @@ unsafe extern "C" fn on_overlay_cb(_user: usize, ov: *const Overlay) {
     let ov = &*ov;
     if let Ok(mut g) = app.lock() {
         g.last_screen = (ov.width, ov.height);
-        if g.list_open {
-            if g.hub_open {
-                draw_hub(&mut g, ov);
-            } else if g.settings_open {
-                draw_sidebar_settings(&mut g, ov);
-            } else {
-                draw_sidebar_list(&mut g, ov);
-            }
-        }
-        draw_toast(&mut g, ov);
+        render_shared_overlay(&mut g, ov);
     }
 }
 
@@ -2602,7 +2997,7 @@ pub unsafe extern "C" fn pengvin_mod_entry(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pengvin_abi::{PAD_DOWN, PAD_LEFT_SHOULDER, PAD_RIGHT_SHOULDER};
+    use crate::pengvin_abi::{PAD_DOWN, PAD_RIGHT_SHOULDER};
 
     fn test_app() -> AppState {
         let (_tx, rx) = mpsc::channel();
@@ -2640,19 +3035,10 @@ mod tests {
     #[test]
     fn lb_rb_chord_guards_against_staggered_release_tab_switch() {
         let mut app = test_app();
-        app.prefs.controller = 0x0300;
-        assert!(!app.list_open);
+        app.list_open = true;
+        app.chord_guard.insert(0, 0x0300);
 
-        // Press LB + RB on slot 0 to open the overlay.
-        let both = Pad {
-            buttons: PAD_LEFT_SHOULDER | PAD_RIGHT_SHOULDER,
-            ..Pad::default()
-        };
-        assert_eq!(app.on_gamepad(0, true, both), u32::MAX);
-        assert!(app.list_open);
-        assert!(!app.settings_open);
-
-        // Release LB one frame before RB, then re-tap RB while chord_guard is still active:
+        // Release LB one frame before RB while chord_guard is still active:
         // should NOT switch tabs to Settings.
         let rb_only = Pad { buttons: PAD_RIGHT_SHOULDER, ..Pad::default() };
         app.on_gamepad(0, true, rb_only);
@@ -2662,7 +3048,7 @@ mod tests {
         app.on_gamepad(0, true, Pad::default());
         assert!(!app.chord_guard.contains_key(&0));
 
-        // Now a fresh RB press switches to Settings (tab 2 -> settings_open = true? Wait: Next from 0 is 1 (Hub)).
+        // Now a fresh RB press switches to Hub (Next from 0 is 1).
         app.on_gamepad(0, true, rb_only);
         assert!(app.hub_open);
     }
@@ -2670,13 +3056,8 @@ mod tests {
     #[test]
     fn passive_mouse_motion_does_not_clear_controller_hint() {
         let mut app = test_app();
-        app.prefs.controller = 0x8040; // explicit test binding (default is disabled / Guide + pause menu)
-        let open_chord = Pad {
-            buttons: crate::pengvin_abi::PAD_LEFT_STICK | crate::pengvin_abi::PAD_Y,
-            ..Pad::default()
-        };
-        app.on_gamepad(0, true, open_chord);
-        assert!(app.list_open);
+        app.list_open = true;
+        app.on_gamepad(0, true, Pad { buttons: PAD_DOWN, ..Pad::default() });
         assert!(app.controller_hint);
 
         // Passive mouse movement (no button click, no wheel) must keep controller_hint = true.

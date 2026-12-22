@@ -123,6 +123,9 @@ fn field32(ptr:*mut c_void, offset:usize)->Option<u32>{
     if ptr.is_null(){return None;}
     read::<4>((ptr as usize).checked_add(offset)?).map(u32::from_le_bytes)
 }
+// All title-code callbacks and function pointers use `extern "win64"` rather than
+// `extern "system"`: identical on x86_64 Windows, required on x86_64 Linux where
+// `extern "system"` selects the System V ABI instead of Microsoft x64.
 type Native = unsafe extern "win64" fn(*mut c_void,usize,usize,usize)->usize;
 unsafe fn forward(index:usize,p:*mut c_void,a:usize,b:usize,c:usize)->usize {
     // All original addresses are published before the first slot is changed.

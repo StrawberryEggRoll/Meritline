@@ -15,6 +15,9 @@ unsafe fn guards(base: usize) -> Result<(), &'static str> {
     let device=ptr(base,0x8759D00).ok_or("MAR guest device")?;
     let vt=ptr(device,0).ok_or("MAR guest vtable")?;
     let f=ptr(vt,0x18).ok_or("MAR guest slot")?;
+    // Linux / PengVIn: Windows host modules (clancy.exe / larp.exe) and PE unwind
+    // tables do not exist here. Use ABI v1.6 `regions.query` to confirm the guest
+    // device vtable slot points into PengVIn's own stubs (`OWNER_IMAGE`).
     #[cfg(not(windows))]
     {
         let owner = crate::linux_runtime::platform_query_region_owner(f);
