@@ -15,17 +15,30 @@ unsafe fn guards(base: usize) -> Result<(), &'static str> {
     let device=ptr(base,0x8759D00).ok_or("MAR guest device")?;
     let vt=ptr(device,0).ok_or("MAR guest vtable")?;
     let f=ptr(vt,0x18).ok_or("MAR guest slot")?;
-    let host=images().into_iter().find(|m|clancy_owned(m,f,24)).ok_or("MAR graphics owner missing")?;
-    log(&format!("PAUSE06 MAR R48F owner={}",host.name));
-    let a=clancy_profile(base,&host);
-    if a.is_ok(){log("PAUSE06 MAR R48F profile=family1 PASS");return Ok(());}
-    let b=larp_profile(base,&host);
-    if b.is_ok(){log("PAUSE06 MAR R48F profile=family2 PASS");return Ok(());}
-    let c=vodka_adaptive_profile(base,&host);
-    if c.is_ok(){log("PAUSE06 MAR R48F profile=family3 PASS");return Ok(());}
-    log(&format!("PAUSE06 MAR R48F blocked family1={a:?} family2={b:?} family3={c:?}"));
+    #[cfg(not(windows))]
+    {
+        let owner = crate::linux_runtime::platform_query_region_owner(f);
+        log(&format!("PAUSE06 MAR PENGVIN device={device:#x} vt={vt:#x} slot={f:#x} region_owner={owner:?}"));
+        if owner == Some(crate::pengvin_abi::OWNER_IMAGE) {
+            log("PAUSE06 MAR PENGVIN profile=pengvin PASS");
+            return Ok(());
+        }
+        return Err("MAR pengvin graphics owner unverified");
+    }
+    #[cfg(windows)]
+    {
+        let host=images().into_iter().find(|m|clancy_owned(m,f,24)).ok_or("MAR graphics owner missing")?;
+        log(&format!("PAUSE06 MAR R48F owner={}",host.name));
+        let a=clancy_profile(base,&host);
+        if a.is_ok(){log("PAUSE06 MAR R48F profile=family1 PASS");return Ok(());}
+        let b=larp_profile(base,&host);
+        if b.is_ok(){log("PAUSE06 MAR R48F profile=family2 PASS");return Ok(());}
+        let c=vodka_adaptive_profile(base,&host);
+        if c.is_ok(){log("PAUSE06 MAR R48F profile=family3 PASS");return Ok(());}
+        log(&format!("PAUSE06 MAR R48F blocked family1={a:?} family2={b:?} family3={c:?}"));
 
-    Err("MAR no verified graphics profile")
+        Err("MAR no verified graphics profile")
+    }
 }
 
 // R49A: evidence only. Never authorizes a native call or changes a profile.

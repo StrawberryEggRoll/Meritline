@@ -474,6 +474,41 @@ impl AudioApi {
     }
 }
 
+pub const OWNER_TITLE: u32 = 1;
+pub const OWNER_IMAGE: u32 = 2;
+pub const OWNER_HOST: u32 = 3;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MemoryRegion {
+    pub size: u32,
+    pub owner: u32,
+    pub base: usize,
+    pub allocation_base: usize,
+    pub region_size: u64,
+    pub state: u32,
+    pub protect: u32,
+    pub allocation_protect: u32,
+    pub kind: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct RegionsApi {
+    pub ctx: usize,
+    pub query: unsafe extern "C" fn(ctx: usize, addr: usize, out: *mut MemoryRegion) -> bool,
+}
+
+impl RegionsApi {
+    pub fn query(&self, addr: usize) -> Option<MemoryRegion> {
+        let mut out = MemoryRegion {
+            size: size_of::<MemoryRegion>() as u32,
+            ..MemoryRegion::default()
+        };
+        unsafe { (self.query)(self.ctx, addr, &mut out) }.then_some(out)
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct SessionApi {
@@ -675,7 +710,7 @@ pub struct HostApi {
     // ABI v1.6
     pub title_dir: Utf8,
     pub session: SessionApi,
-    pub regions: [usize; 2],
+    pub regions: RegionsApi,
     pub detours: DetoursApi,
     pub code: CodeApi,
     pub input_more: InputMoreApi,
@@ -720,6 +755,10 @@ impl HostApi {
 
     pub fn has_session(&self) -> bool {
         (self.size as usize) >= offset_of!(Self, session) + size_of::<SessionApi>()
+    }
+
+    pub fn has_regions(&self) -> bool {
+        (self.size as usize) >= offset_of!(Self, regions) + size_of::<RegionsApi>()
     }
 }
 
@@ -990,6 +1029,8 @@ mod tests {
         assert_eq!(size_of::<InputApi>(), 72);
         assert_eq!(size_of::<AudioApi>(), 176);
         assert_eq!(size_of::<SessionApi>(), 40);
+        assert_eq!(size_of::<MemoryRegion>(), 48);
+        assert_eq!(size_of::<RegionsApi>(), 16);
         assert_eq!(size_of::<DetoursApi>(), 40);
         assert_eq!(size_of::<DetourDesc>(), 48);
         assert_eq!(size_of::<CodeApi>(), 56);

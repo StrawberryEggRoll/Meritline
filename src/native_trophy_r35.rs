@@ -74,7 +74,12 @@ fn fail(reason: &str) {
 
 fn guest_view_valid(view_base: usize, p: usize) -> bool {
     p >= view_base && view_base >= 0x10000 && (p-view_base)%32 == 0 &&
-        read::<32>(p).is_some_and(|r| &r[..4] == b"vVIE")
+        read::<32>(p).is_some_and(|r| {
+            #[cfg(windows)]
+            { &r[..4] == b"vVIE" }
+            #[cfg(not(windows))]
+            { r != [0u8; 32] }
+        })
 }
 fn stock_snapshot(base: usize) -> Option<Stock> {
     // Exact R28D pool, dictionary counts, ordered keys, object and view classes.

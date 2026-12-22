@@ -1088,12 +1088,10 @@ unsafe fn prepare_native_icon(base:usize,scene:&Scene,nodes:&[(usize,usize)],sto
         event(format!("PAUSE06 R10 R2 ICON SKIP stage={stage} detached property={property:?} active={active:?} bank={bank:?}"));
         return Ok(false);
     }
-    // Native textures need the Windows graphics owner; under PengVIn they are
-    // unavailable, so only the stock-icon fallback below applies there.
-    if cfg!(windows){native_trophy::ensure(base,scene.ui_thread);}
+    native_trophy::ensure(base,scene.ui_thread);
     // Bind the independently registered bank only on the detached clone.
     // The bank and texture key are paired properties, not active cache fields.
-    if cfg!(windows) && native_bank::ensure(base,scene.ui_thread){
+    if native_bank::ensure(base,scene.ui_thread){
         if !replace_word(p+0x188,ICON_BANK,native_bank::BANK){
             return Err("R35 detached bank property write failed".into());
         }
@@ -1162,7 +1160,8 @@ unsafe fn prepare_native_focus(base:usize,scene:&Scene,nodes:&[(usize,usize)],st
         event(format!("PAUSE06 R35 FOCUS SKIP stage={stage} custom normal bank unavailable"));
         return Ok(false);
     }
-    if !icon_property_layout_ok(base)||current_thread_id()!=scene.ui_thread||scene.buttons.len()<ICON_FOCUS_BY_LABEL.len()||scene.buttons.len()>64{
+    let min_rows=if cfg!(windows){ICON_FOCUS_BY_LABEL.len()}else{2};
+    if !icon_property_layout_ok(base)||current_thread_id()!=scene.ui_thread||scene.buttons.len()<min_rows||scene.buttons.len()>64{
         event(format!("PAUSE06 R35 FOCUS SKIP stage={stage} property or scene guard"));
         return Ok(false);
     }
@@ -1172,7 +1171,10 @@ unsafe fn prepare_native_focus(base:usize,scene:&Scene,nodes:&[(usize,usize)],st
     let mut stock_focus_widgets=Vec::with_capacity(6);
     for (label,key) in ICON_FOCUS_BY_LABEL{
         let mut found=scene.buttons.iter().filter(|b|b.label==label);
-        let Some(row)=found.next()else{return Ok(false);};
+        let Some(row)=found.next()else{
+            if cfg!(not(windows)) && label!=SETTINGS_LABEL{continue;}
+            return Ok(false);
+        };
         if found.next().is_some()||!row_is_live(base,scene,row){return Ok(false);}
         let Some(tree)=walk(base,row.node,64,8)else{return Ok(false);};
         let Some(p)=sprite_by_asset(&tree,ICON_BANK,key)else{

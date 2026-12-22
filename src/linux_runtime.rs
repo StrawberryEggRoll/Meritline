@@ -173,6 +173,13 @@ pub(crate) fn platform_row_owner(row: usize) -> u32 {
         .map_or(0, |h| h.pause_menu.row_owner(row))
 }
 
+pub(crate) fn platform_query_region_owner(addr: usize) -> Option<u32> {
+    HOST.get()
+        .filter(|h| h.has_regions())
+        .and_then(|h| h.regions.query(addr))
+        .map(|r| r.owner)
+}
+
 pub(crate) fn platform_install_text_hook(target: usize, detour: usize) -> usize {
     let Some(h) = HOST.get() else {
         return 0;
