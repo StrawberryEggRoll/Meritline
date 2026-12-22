@@ -297,7 +297,10 @@ fn footer(a:&mut Paint,hub:&Hub,primary:Option<&str>,back_label:&str,select:&str
     draw_item(geometry.back,back_label,back);
     // Clicks use the geometry of the last successfully drawn pause footer.
     if hub.pause_footer.replace(Some(geometry))!=Some(geometry){
+        #[cfg(windows)]
         crate::runtime::log(&format!("PAUSE06 R44 FOOTER layout={:?} center_y={} gap={} controller={} optical_y={} size={} stroke={}",geometry,layout::FOOTER_CENTER_Y,layout::FOOTER_ACTION_GAP,controller,layout::FOOTER_OPTICAL_Y,layout::FOOTER_FONT_SIZE,layout::FOOTER_STROKE));
+        #[cfg(not(windows))]
+        crate::linux_runtime::log(&format!("PAUSE06 R44 FOOTER layout={:?} center_y={} gap={} controller={} optical_y={} size={} stroke={}",geometry,layout::FOOTER_CENTER_Y,layout::FOOTER_ACTION_GAP,controller,layout::FOOTER_OPTICAL_Y,layout::FOOTER_FONT_SIZE,layout::FOOTER_STROKE));
     }
 }
 fn tab(a:&mut Paint,x:f32,w:f32,selected:bool){
@@ -611,7 +614,10 @@ pub(super) fn render(hub:&Hub,p:&Progress,icons:&[Option<Icon>],ps:bool,g:Geomet
         static SEEN:AtomicU8=AtomicU8::new(0);
         let (bit,mode)=if !controller{(1,"keyboard")}else if ps_pad{(2,"playstation_theme")}else{(4,"xbox_theme")};
         if SEEN.fetch_or(bit,Ordering::Relaxed)&bit==0{
+            #[cfg(windows)]
             crate::runtime::log(&format!("PAUSE06 R44 PROMPTS mode={} provider=meritline_primitives ps_symbols=geometry keyboard_arrows=geometry prev={} next={} select={} back={} host_ui_api=unverified",mode,prev,next,select,back));
+            #[cfg(not(windows))]
+            crate::linux_runtime::log(&format!("PAUSE06 R44 PROMPTS mode={} provider=meritline_primitives ps_symbols=geometry keyboard_arrows=geometry prev={} next={} select={} back={} host_ui_api=unverified",mode,prev,next,select,back));
         }
     }
 

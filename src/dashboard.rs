@@ -6,7 +6,6 @@ use std::path::PathBuf;
 mod packed_rgb;
 #[path="pause_layout_r38.rs"]
 mod pause_layout_r38;
-#[cfg(windows)]
 #[path="pause_hub_r38.rs"]
 mod pause_hub_r38;
 #[path="updater_r45.rs"]
@@ -351,11 +350,11 @@ pub(crate) mod native_playtime {
 }
 
 pub struct Hub{
-    pause_page:bool,
+    pub pause_page:bool,
     pub(crate) remap_text:Option<String>,
     pause_footer:std::cell::Cell<Option<pause_layout_r38::FooterLayout>>,
     pause_update_seen:std::cell::Cell<Option<u64>>,
-    settings_open:bool,settings_selected:usize,support_open:bool,support_error:bool,community_selected:usize,credit_page:usize,
+    pub settings_open:bool,pub settings_selected:usize,support_open:bool,support_error:bool,community_selected:usize,credit_page:usize,
     playtime:native_playtime::Reader,
     pub(crate) filter:Filter,pub(crate) sort:Sort,pub(crate) page:usize,pub(crate) selected:usize,pub(crate) query:String,pub editing:bool,pub(crate) pins:BTreeSet<usize>,path:PathBuf,
     key_prev:[bool;128],search_prev:bool,edit_armed:bool,pub save_error:bool,pub(crate) focus:Focus,pub(crate) keyboard_sel:usize,query_before:String,pub(crate) keyboard_style:KeyboardStyle,cursor:usize,pub(crate) key_shift:bool,pub(crate) key_symbols:bool,pub(crate) key_accents:bool,trigger_prev:Option<[bool;2]>,pub(crate) trigger_available:bool,
@@ -645,7 +644,6 @@ impl Hub{
 // The compact drawer is the single source of truth for all interface colors.
 struct Palette{panel:Color,line:Color,muted:Color,text:Color,accent:Color,accent_text:Color,locked:Color,track:Color,icon_radius:f32}
 impl Palette{fn new(t:&Panel)->Self{Self{panel:t.tab,line:t.divider,muted:t.muted,text:t.text,accent:t.accent,accent_text:t.accent_text,locked:t.locked_icon,track:t.track,icon_radius:t.icon_radius}}}
-#[cfg(windows)]
 fn paint_background(c:&mut Canvas,t:&Panel,opaque:bool){
     let pack=|v:Color|(u32::from(v.r)<<16)|(u32::from(v.g)<<8)|u32::from(v.b);
     if t.background.from==t.background.to{let v=t.background.from;c.px().fill(pack(v));c.mask.fill(if opaque{255}else{v.a});return;}
@@ -659,7 +657,6 @@ pub(crate) const ICON_MASKS:&[u8;129024]=include_bytes!("dashboard-icons.bin");
 pub(crate) const TROPHY:usize=0;const CLOCK:usize=1;const PIN:usize=2;const CHECK:usize=3;const LOCK:usize=4;const SEARCH:usize=5;
 // The sidebar and Hub share the exact same original trophy stroke mask.
 // Keep the fill layer out of the sidebar; the underlying background is untouched.
-#[cfg(windows)]
 pub(super) fn sidebar_trophy(c:&mut Canvas,cx:f32,cy:f32,r:f32,col:Color){
     let sz=r*1.24; if sz<=0.0{return;}
     let x=cx-sz*0.5;let y=cy-sz*0.5;
@@ -673,9 +670,7 @@ pub(super) fn sidebar_trophy(c:&mut Canvas,cx:f32,cy:f32,r:f32,col:Color){
     });
 }
 fn tier_color(g:usize)->Color{super::trophy_color(g)}
-#[cfg(windows)]
 struct Paint{c:Canvas,g:Geometry,p:Palette,body:Font,strong:Font}
-#[cfg(windows)]
 impl Paint{
     fn rect(&mut self,x:f32,y:f32,w:f32,h:f32,r:f32,col:Color){let g=self.g;self.c.rrect(g.x+x*g.sx,g.y+y*g.s,w*g.sx,h*g.s,r*g.s,col);}
     fn text(&mut self,t:&str,x:f32,y:f32,w:f32,h:f32,size:f32,col:Color,bold:bool,flags:u32){let g=self.g;self.c.text(t,g.x+x*g.sx,g.y+y*g.s,w*g.sx,h*g.s,size*g.s,if bold{&self.strong}else{&self.body},col,LINE|flags);}
@@ -697,8 +692,26 @@ impl Paint{
     }
     fn art(&mut self,icons:&[Option<Icon>],id:usize,x:f32,y:f32,size:f32,earned:bool){let g=self.g;let r=self.p.icon_radius;
         self.c.rrect(g.x+x*g.sx,g.y+y*g.s,size*g.s,size*g.s,r*g.s,self.p.panel);
-        if let Some(Some(icon))=icons.get(id){self.c.image(icon,g.x+x*g.sx,g.y+y*g.s,size*g.s,r*g.s,(!earned).then_some(self.p.locked));}
-        else{self.glyph(TROPHY,x+size*0.2*g.s/g.sx,y+size*0.2,size*0.6,if id==PLATINUM{tier_color(0)}else{self.p.muted},0);}
+        #[cfg(windows)]
+        {
+            if let Some(Some(icon))=icons.get(id){self.c.image(icon,g.x+x*g.sx,g.y+y*g.s,size*g.s,r*g.s,(!earned).then_some(self.p.locked));}
+            else{self.glyph(TROPHY,x+size*0.2*g.s/g.sx,y+size*0.2,size*0.6,if id==PLATINUM{tier_color(0)}else{self.p.muted},0);}
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = icons;
+            if id < crate::state::COUNT {
+                self.c.images.push(super::ImageCmd {
+                    id,
+                    x: g.x + x * g.sx,
+                    y: g.y + y * g.s,
+                    size: size * g.s,
+                    earned,
+                });
+            } else {
+                self.glyph(TROPHY,x+size*0.2*g.s/g.sx,y+size*0.2,size*0.6,if id==PLATINUM{tier_color(0)}else{self.p.muted},0);
+            }
+        }
     }
     fn medal(&mut self,id:usize,x:f32,y:f32){let col=tier_color(grade(id));self.glyph(TROPHY,x,y+3.5,19.0,col,26);self.text(grade_name(grade(id)),x+26.,y,72.,26.,13.,col,false,0);}
     fn pin(&mut self,x:f32,y:f32,on:bool){let col=if on{self.p.accent}else{self.p.muted};self.glyph(PIN,x,y,19.,col,if on{51}else{0});}
@@ -727,7 +740,6 @@ impl Paint{
 }
 
 pub fn sidebar_hit(x:f32,y:f32)->bool{(124.0..330.0).contains(&x)&&(149.0..179.0).contains(&y)}
-#[cfg(windows)]
 pub fn sidebar_button(c:&mut Canvas,s:f32,ps:bool,controller:bool,theme:&Theme){
     let t=&theme.panel;let f=&theme.fonts;
     c.rrect(124.0*s,150.0*s,204.0*s,26.0*s,4.0*s,t.tab);
@@ -742,11 +754,8 @@ pub fn nav_hit(g:Geometry,s:f32,p:&crate::settings::Preferences,controller:bool,
     let s=nav_scale_for(g,s);super::nav_target(p,controller,x/s-nav_offset(g,s),y/s)
 }
 
-#[cfg(windows)]
 pub struct PanelFrame{pub canvas:Canvas,pub x:i32,pub y:i32,pub alpha:u8,pub hub:bool}
-#[cfg(windows)]
 pub struct Motion{from:PanelFrame,pub to:PanelFrame,right:bool,start:std::time::Instant,last:std::time::Instant}
-#[cfg(windows)]
 impl Motion{
     const DURATION:f32=0.340;
     pub fn compatible(from:&PanelFrame,to:&PanelFrame,right:bool)->bool{
@@ -790,7 +799,6 @@ fn blend_panel(n:u32,w:u32,alpha:u32,mix:u32)->u32{
     ch(24)|ch(16)|ch(8)|ch(0)
 }
 
-#[cfg(windows)]
 fn focus_outline(a:&mut Paint,x:f32,y:f32,w:f32,h:f32,col:Color){let g=a.g;a.c.outline(g.x+x*g.sx,g.y+y*g.s,w*g.sx,h*g.s,(2.*g.s).max(1.),col);}
 fn key_mix(a:Color,b:Color,weight:u8)->Color{
     let mix=|x:u8,y:u8|((u32::from(x)*(255-u32::from(weight))+u32::from(y)*u32::from(weight)+127)/255) as u8;
@@ -924,7 +932,6 @@ fn key_prompt_adaptive(label:&str,background:Color)->Option<&'static Icon>{
         assert_eq!(px.len(),48*48);Icon{w:48,h:48,px}
     }))[index])
 }
-#[cfg(windows)]
 fn key_badge(a:&mut Paint,label:&str,x:f32,y:f32,w:f32,h:f32,bg:Color,fg:Color){
     if let Some(icon)=key_prompt_adaptive(label,bg){
         let g=a.g;let sz=w.min(h+6.);let left=g.x+x*g.sx+(w*g.sx-sz*g.s)/2.;let top=y+(h-sz)/2.;
@@ -935,7 +942,6 @@ pub(crate) fn footer_buttons(style:KeyboardStyle)->(&'static str,&'static str){i
 pub(crate) fn action_badge(key:Key,style:KeyboardStyle)->Option<&'static str>{let ps=style.ps_buttons();match key{
     Key::CursorLeft=>Some(if ps{"L1"}else{"LB"}),Key::CursorRight=>Some(if ps{"R1"}else{"RB"}),
     Key::Shift=>Some(if ps{"L3"}else{"LS"}),Key::Delete=>Some(if ps{"□"}else{"X"}),Key::Space=>Some(if ps{"△"}else{"Y"}),Key::Done=>Some(if ps{"OPTIONS"}else{"MENU"}),_=>None}}
-#[cfg(windows)]
 fn draw_keyboard(a:&mut Paint,hub:&Hub,t:&Panel,ps:bool){
     let g=a.g;let (w,h)=(a.c.w as f32,a.c.h as f32);a.c.rrect(0.,0.,w,h,0.,Color{r:0,g:0,b:0,a:145});
     let style=hub.keyboard_style;let f=keyboard_frame(style);let (x,y,kw,kh,r)=(f.x,f.y,f.w,f.h,f.r);
@@ -990,7 +996,6 @@ fn draw_keyboard(a:&mut Paint,hub:&Hub,t:&Panel,ps:bool){
 
 pub fn pause_platform(device:u8,prompt_mode:usize,fallback_ps:bool)->bool{pause_layout_r38::pause_platform(device,prompt_mode,fallback_ps)}
 pub const COMMUNITY_URL:&str=pause_layout_r38::COMMUNITY_URL;
-#[cfg(windows)]
 pub fn render(hub:&Hub,p:&Progress,icons:&[Option<Icon>],ps:bool,g:Geometry,_can_type:bool,prefs:&crate::settings::Preferences,controller_hint:bool,theme:&Theme,nav_scale:f32,custom_theme:bool,theme_pos:(usize,usize))->Option<Canvas>{
     if g.s<0.3{return None;}
     if g.native{return pause_hub_r38::render(hub,p,icons,ps,g,controller_hint,prefs,theme,custom_theme,theme_pos);}

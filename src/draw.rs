@@ -5,9 +5,7 @@
 use crate::data::LIST;
 use crate::icons::Icon;
 use crate::state::Progress;
-use crate::theme::{Color, Panel};
-#[cfg(windows)]
-use crate::theme::{Fill, Font, Theme};
+use crate::theme::{Color, Fill, Font, Panel, Theme};
 #[cfg(windows)]
 use crate::win::*;
 #[cfg(windows)]
@@ -15,21 +13,47 @@ use std::ffi::c_void;
 #[path="dashboard.rs"]
 pub mod dashboard;
 
+/// Recorded image draw command for non-Windows hosts (e.g. PengVIn `Overlay::image_draw_memory`).
+#[cfg(not(windows))]
+#[derive(Clone, Copy, Debug)]
+pub struct ImageCmd {
+    pub id: usize,
+    pub x: f32,
+    pub y: f32,
+    pub size: f32,
+    pub earned: bool,
+}
+
+/// Recorded text draw command for non-Windows hosts (e.g. PengVIn `Overlay::draw_text`).
+#[cfg(not(windows))]
+#[derive(Clone, Debug)]
+pub struct TextCmd {
+    pub text: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub size: f32,
+    pub color: Color,
+    pub fmt: u32,
+}
+
 /// Sans-serif faces to use when none of a font's faces is installed. Wine and Proton have no
 /// Segoe UI; Linux systems usually have one of the others, and Proton has Arial. Wine names its
 /// Arial "Liberation Sans", so both names are here.
 #[cfg(windows)]
 const FALLBACK_FACES: [&str; 7] = ["Segoe UI", "Noto Sans", "Selawik", "Open Sans", "Arial", "Liberation Sans", "DejaVu Sans"];
 
-#[cfg(windows)]
 mod gdi {
 use super::*;
+#[cfg(windows)]
 /// Whether the font selected into `dc` is `face`, and a name of the font GDI selected.
 /// GDI substitutes missing faces silently, and Wine hides some substitutions: for a face that a
 /// FontSubstitutes or Wine Replacements entry maps to another font, GetTextFaceW returns the
 /// face that was asked for, and for a Replacements entry the font's family name is the face that
 /// was asked for too. Proton maps "Segoe UI" to Times New Roman this way. The names in the font
 /// file itself are the truth; GetTextFaceW is used only for fonts without a name table.
+#[cfg(windows)]
 unsafe fn selected_face_is(dc: HANDLE, face: &str) -> (bool, String) {
     if let Some(names) = file_names(dc) {
         return (names_match(face, &names), names[0].clone());
@@ -43,6 +67,7 @@ unsafe fn selected_face_is(dc: HANDLE, face: &str) -> (bool, String) {
 /// Whether `face` names the font that has these names: one of them, a longer form of one of them
 /// ("Bahnschrift Condensed" is a named instance of the font "Bahnschrift"), or a shorter form
 /// ("Segoe UI" for the font "Segoe UI Semibold").
+#[cfg(windows)]
 pub(super) fn names_match(face: &str, names: &[String]) -> bool {
     let face = face.to_lowercase();
     names.iter().map(|n| n.to_lowercase()).any(|n| n == face || face.starts_with(&format!("{n} ")) || n.starts_with(&format!("{face} ")))
@@ -51,6 +76,7 @@ pub(super) fn names_match(face: &str, names: &[String]) -> bool {
 /// The names that the selected font's file gives itself, in every language: the family, full,
 /// typographic family and WWS family names (IDs 1, 4, 16 and 21 of the OpenType name table).
 /// `None` for a font without a name table.
+#[cfg(windows)]
 pub(super) unsafe fn file_names(dc: HANDLE) -> Option<Vec<String>> {
     const GDI_ERROR: u32 = u32::MAX;
     let tag = u32::from_le_bytes(*b"name");
@@ -76,6 +102,7 @@ pub(super) unsafe fn file_names(dc: HANDLE) -> Option<Vec<String>> {
     (!names.is_empty()).then_some(names)
 }
 
+#[cfg(windows)]
 thread_local! {
     /// Whether each face that was tried is installed, so that each face is checked once.
     pub(super) static FACES: std::cell::RefCell<std::collections::HashMap<String, bool>> = Default::default();
@@ -84,22 +111,34 @@ thread_local! {
 }
 
 pub struct Canvas {
+    #[cfg(windows)]
     pub dc: HANDLE,
+    #[cfg(windows)]
     bmp: HANDLE,
+    #[cfg(windows)]
     old: HANDLE,
+    #[cfg(windows)]
     bits: *mut u32,
+    #[cfg(not(windows))]
+    buf: Vec<u32>,
+    #[cfg(not(windows))]
+    pub texts: Vec<TextCmd>,
+    #[cfg(not(windows))]
+    pub images: Vec<ImageCmd>,
     pub w: i32,
     pub h: i32,
     pub(super) mask: Vec<u8>,
 }
 
 /// A GDI font selected into the canvas; restores the previous font when dropped.
+#[cfg(windows)]
 pub(super) struct Selected {
     dc: HANDLE,
     font: HANDLE,
     old: HANDLE,
 }
 
+#[cfg(windows)]
 impl Drop for Selected {
     fn drop(&mut self) {
         unsafe {
@@ -127,6 +166,7 @@ impl Canvas {
         let mut mask = Vec::new();
         mask.try_reserve_exact(count).ok()?;
         mask.resize(count, 0);
+        #[cfg(windows)]
         unsafe {
             let bi = BITMAPINFOHEADER { size: 40, width: w, height: -h, planes: 1, bit_count: 32, compression: 0,
                 size_image: 0, xppm: 0, yppm: 0, clr_used: 0, clr_important: 0 };
@@ -149,10 +189,20 @@ impl Canvas {
             std::ptr::write_bytes(bits as *mut u32, 0, count);
             Some(Canvas { dc, bmp, old, bits: bits as *mut u32, w, h, mask })
         }
+        #[cfg(not(windows))]
+        {
+            let mut buf = Vec::new();
+            buf.try_reserve_exact(count).ok()?;
+            buf.resize(count, 0);
+            Some(Canvas { buf, texts: Vec::new(), images: Vec::new(), w, h, mask })
+        }
     }
 
     pub(crate) fn px(&mut self) -> &mut [u32] {
-        unsafe { std::slice::from_raw_parts_mut(self.bits, (self.w * self.h) as usize) }
+        #[cfg(windows)]
+        { unsafe { std::slice::from_raw_parts_mut(self.bits, (self.w * self.h) as usize) } }
+        #[cfg(not(windows))]
+        { &mut self.buf }
     }
 
     /// Paints coverage `cov(x, y)` in 0..=1 (centre of pixel) with `color(x, y)`, composited
@@ -327,6 +377,7 @@ impl Canvas {
 
     /// Selects the first installed face of `font` (CJK text uses a CJK face) at `px` pixels,
     /// then the first installed face of `FALLBACK_FACES`.
+    #[cfg(windows)]
     pub(super) fn font(&mut self, s: &str, px: f32, font: &Font) -> Option<Selected> {
         let cjk = s.chars().any(|ch| matches!(ch as u32, 0x3000..=0x30ff | 0x3400..=0x9fff | 0xac00..=0xd7af));
         let wanted: Vec<&str> = if cjk {
@@ -388,37 +439,62 @@ impl Canvas {
     pub fn text(&mut self, s: &str, x: f32, y: f32, w: f32, h: f32, size: f32, font: &Font, c: Color, fmt: u32) {
         if s.is_empty() || c.a == 0 { return; }
         let s = if font.uppercase { s.to_uppercase() } else { s.to_owned() };
-        let Some(_font) = self.font(&s, size * font.scale, font) else { return };
-        let rect = RECT { left: x as i32, top: y as i32, right: (x + w) as i32, bottom: (y + h) as i32 };
-        let before = (c.a < 255).then(|| self.region(rect));
-        unsafe {
-            SetTextColor(self.dc, (c.b as u32) << 16 | (c.g as u32) << 8 | c.r as u32);
-            let mut r = rect;
-            let t = wide(&s);
-            DrawTextW(self.dc, t.as_ptr(), (t.len()-1) as i32, &mut r, fmt | DT_NOPREFIX);
-            GdiFlush(); // synchronize GDI writes before CPU pixel access
-        }
-        if let Some(before) = before {
-            let a = c.a as u32;
-            for (i, old) in self.indices(rect).zip(before) {
-                let new = self.px()[i];
-                let mix = |sh: u32| ((((new >> sh) & 255) * a + ((old >> sh) & 255) * (255 - a) + 127) / 255) << sh;
-                self.px()[i] = mix(16) | mix(8) | mix(0);
+        #[cfg(windows)]
+        {
+            let Some(_font) = self.font(&s, size * font.scale, font) else { return };
+            let rect = RECT { left: x as i32, top: y as i32, right: (x + w) as i32, bottom: (y + h) as i32 };
+            let before = (c.a < 255).then(|| self.region(rect));
+            unsafe {
+                SetTextColor(self.dc, (c.b as u32) << 16 | (c.g as u32) << 8 | c.r as u32);
+                let mut r = rect;
+                let t = wide(&s);
+                DrawTextW(self.dc, t.as_ptr(), (t.len()-1) as i32, &mut r, fmt | DT_NOPREFIX);
+                GdiFlush(); // synchronize GDI writes before CPU pixel access
             }
+            if let Some(before) = before {
+                let a = c.a as u32;
+                for (i, old) in self.indices(rect).zip(before) {
+                    let new = self.px()[i];
+                    let mix = |sh: u32| ((((new >> sh) & 255) * a + ((old >> sh) & 255) * (255 - a) + 127) / 255) << sh;
+                    self.px()[i] = mix(16) | mix(8) | mix(0);
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            self.texts.push(TextCmd {
+                text: s,
+                x,
+                y,
+                w,
+                h,
+                size: size * font.scale,
+                color: c,
+                fmt,
+            });
         }
     }
 
     /// Width of one line of text, in pixels.
     pub fn measure(&mut self, s: &str, size: f32, font: &Font) -> f32 {
         let s = if font.uppercase { s.to_uppercase() } else { s.to_owned() };
-        let Some(_font) = self.font(&s, size * font.scale, font) else { return 0.0 };
-        let mut r = RECT::default();
-        let t = wide(&s);
-        unsafe { DrawTextW(self.dc, t.as_ptr(), (t.len()-1) as i32, &mut r, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX) };
-        (r.right - r.left) as f32
+        #[cfg(windows)]
+        {
+            let Some(_font) = self.font(&s, size * font.scale, font) else { return 0.0 };
+            let mut r = RECT::default();
+            let t = wide(&s);
+            unsafe { DrawTextW(self.dc, t.as_ptr(), (t.len()-1) as i32, &mut r, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX) };
+            (r.right - r.left) as f32
+        }
+        #[cfg(not(windows))]
+        {
+            // Conservative proportional width estimate for PengVIn's HUD font.
+            s.chars().count() as f32 * size * font.scale * 0.56
+        }
     }
 
     /// Pixel indices of `r`, clipped to the canvas, row by row.
+    #[cfg(windows)]
     fn indices(&self, r: RECT) -> impl Iterator<Item = usize> {
         let w = self.w;
         let (x0, x1) = (r.left.clamp(0, w), r.right.clamp(0, w));
@@ -426,6 +502,7 @@ impl Canvas {
         (y0..y1).flat_map(move |y| (x0..x1).map(move |x| (y * w + x) as usize))
     }
 
+    #[cfg(windows)]
     fn region(&mut self, r: RECT) -> Vec<u32> {
         unsafe { GdiFlush() };
         let idx: Vec<usize> = self.indices(r).collect();
@@ -435,13 +512,35 @@ impl Canvas {
 
     /// Premultiplies colours by the mask; call once, after all drawing.
     pub fn finish(&mut self) {
-        unsafe { GdiFlush() };
-        for i in 0..(self.w * self.h) as usize {
-            let a = self.mask[i] as u32;
-            let p = self.px()[i];
-            let pm = |c: u32| (c * a + 127) / 255;
-            self.px()[i] = a << 24 | pm((p >> 16) & 255) << 16 | pm((p >> 8) & 255) << 8 | pm(p & 255);
+        #[cfg(windows)]
+        {
+            unsafe { GdiFlush() };
+            for i in 0..(self.w * self.h) as usize {
+                let a = self.mask[i] as u32;
+                let p = self.px()[i];
+                let pm = |c: u32| (c * a + 127) / 255;
+                self.px()[i] = a << 24 | pm((p >> 16) & 255) << 16 | pm((p >> 8) & 255) << 8 | pm(p & 255);
+            }
         }
+    }
+
+    /// Straight-alpha RGBA8 bytes for GPU overlay upload (Linux / PengVIn).
+    /// Unlike Windows `UpdateLayeredWindow` (premultiplied BGRA), PengVIn's
+    /// `Overlay::canvas_update` expects straight-alpha RGBA8, and text is
+    /// recorded in `self.texts` to be drawn via `Overlay::draw_text`.
+    #[cfg(not(windows))]
+    pub fn to_rgba(&self) -> Vec<u8> {
+        let n = (self.w * self.h) as usize;
+        let mut out = Vec::with_capacity(n * 4);
+        for i in 0..n {
+            let p = self.buf[i];
+            let r = ((p >> 16) & 255) as u8;
+            let g = ((p >> 8) & 255) as u8;
+            let b = (p & 255) as u8;
+            let a = self.mask[i];
+            out.extend_from_slice(&[r, g, b, a]);
+        }
+        out
     }
 
     /// Straight-alpha BGRA rows over a dark checker, for looking at a render outside the game.
@@ -471,6 +570,7 @@ impl Canvas {
     }
 }
 
+#[cfg(windows)]
 impl Drop for Canvas {
     fn drop(&mut self) {
         unsafe {
@@ -481,7 +581,6 @@ impl Drop for Canvas {
     }
 }
 }
-#[cfg(windows)]
 pub use gdi::Canvas;
 #[cfg(all(windows,test))]
 use gdi::{file_names,names_match,FACES};
@@ -522,17 +621,14 @@ pub fn fit_scale(w: f32, h: f32, base_w: f32, base_h: f32) -> f32 {
 }
 
 /// Arrows and the settings symbols: a plain face that has these glyphs, whatever the theme.
-#[cfg(windows)]
 fn symbols() -> Font {
     Font { face: "Segoe UI".into(), weight: 400, scale: 1.0, uppercase: false }
 }
 
 /// Compact toast: themed surface, original icon, no glow or decorative effects.
-#[cfg(windows)]
 pub fn toast(id: usize, icon: Option<&Icon>, s: f32, theme: &Theme) -> Option<Canvas> {
     toast_with_preview(id, icon, s, false, theme)
 }
-#[cfg(windows)]
 pub fn toast_with_preview(id: usize, icon: Option<&Icon>, s: f32, preview: bool, theme: &Theme) -> Option<Canvas> {
     let (name, score, how) = crate::locale::entry(id);
     let (t, f) = (&theme.toast, &theme.fonts);
@@ -540,7 +636,26 @@ pub fn toast_with_preview(id: usize, icon: Option<&Icon>, s: f32, preview: bool,
     c.fill(0.0, 0.0, TOAST_W*s, TOAST_H*s, t.radius*s, &t.background);
     match icon {
         Some(i) => c.image(i, 14.0*s, 17.0*s, 58.0*s, t.icon_radius*s, None),
-        None => { c.circle(43.0*s, 46.0*s, 24.0*s, t.accent); c.trophy(43.0*s, 46.0*s, 21.0*s, t.on_accent); }
+        None => {
+            #[cfg(not(windows))]
+            if id < crate::state::COUNT {
+                c.images.push(ImageCmd {
+                    id,
+                    x: 14.0 * s,
+                    y: 17.0 * s,
+                    size: 58.0 * s,
+                    earned: true,
+                });
+            } else {
+                c.circle(43.0*s, 46.0*s, 24.0*s, t.accent);
+                c.trophy(43.0*s, 46.0*s, 21.0*s, t.on_accent);
+            }
+            #[cfg(windows)]
+            {
+                c.circle(43.0*s, 46.0*s, 24.0*s, t.accent);
+                c.trophy(43.0*s, 46.0*s, 21.0*s, t.on_accent);
+            }
+        }
     }
     let label = if preview { crate::settings::tr("Notification preview","Notificação de teste") } else { crate::locale::text(crate::locale::Word::Unlocked) };
     c.text(label, 84.0*s, 9.0*s, 252.0*s, 19.0*s, 12.0*s, &f.label, t.label, LINE);
@@ -562,7 +677,6 @@ pub fn toast_with_preview(id: usize, icon: Option<&Icon>, s: f32, preview: bool,
 }
 
 /// The drawer's background and the edge line on its inner side (away from the window edge).
-#[cfg(windows)]
 fn surface(c: &mut Canvas, s: f32, height: i32, t: &Panel, right_side: bool) {
     c.fill(0.0, 0.0, PANEL_W*s, height as f32, 0.0, &t.background);
     let x = if right_side { 0.0 } else { (PANEL_W-1.0)*s };
@@ -570,11 +684,9 @@ fn surface(c: &mut Canvas, s: f32, height: i32, t: &Panel, right_side: bool) {
 }
 
 /// Full-height sidebar, no floating container or card backgrounds.
-#[cfg(windows)]
 pub fn list(p: &Progress, icons: &[Option<Icon>], page: usize, s: f32, height: i32, theme: &Theme) -> Option<Canvas> {
     list_with_hint(p, icons, page, s, height, true, &crate::settings::Preferences::default(), theme)
 }
-#[cfg(windows)]
 pub fn list_with_hint(p: &Progress, icons: &[Option<Icon>], page: usize, s: f32, height: i32, controller_hint: bool, prefs: &crate::settings::Preferences, theme: &Theme) -> Option<Canvas> {
     if !s.is_finite() || s <= 0.0 { return None; }
     let page = page.min(pages().saturating_sub(1));
@@ -662,7 +774,6 @@ fn prompt_width(tokens:&[String],label:&str)->f32 {
     if !tokens.is_empty()&&tokens.len()<=4&&tokens.iter().all(|x|crate::prompts::get(x).is_some()) { tokens.len() as f32*25.0+(tokens.len()-1) as f32*3.0 }
     else {(label.chars().count() as f32*5.5+8.0).clamp(24.0,112.0)}
 }
-#[cfg(windows)]
 fn prompt(c:&mut Canvas,x:f32,y:f32,s:f32,tokens:&[String],label:&str,w:f32,theme:&Theme){
     if !tokens.is_empty()&&tokens.len()<=4&&tokens.iter().all(|x|crate::prompts::get(x).is_some()){
         for (i,k) in tokens.iter().enumerate(){if let Some(icon)=crate::prompts::get(k){c.image(icon,(x+i as f32*28.0)*s,y*s,25.0*s,0.0,None);}}
@@ -694,17 +805,14 @@ pub fn nav_target(p:&crate::settings::Preferences,controller:bool,x:f32,y:f32)->
     let end=start+141.0;
     if (end-2.5..end+rw).contains(&x){Some(NavTarget::Next)}else{None}
 }
-#[cfg(windows)]
 fn nav_prompt(c:&mut Canvas,x:f32,s:f32,tokens:&[String],label:&str,w:f32,theme:&Theme){
     if prompt_width(tokens,label)<=w{prompt(c,x,10.0,s,tokens,label,w,theme);}
     else{let t=&theme.panel;c.rrect(x*s,12.0*s,w*s,21.0*s,3.0*s,t.keycap);c.text(label,(x+2.0)*s,12.0*s,(w-4.0)*s,21.0*s,9.0*s,&theme.fonts.strong,t.keycap_text,LINE|DT_CENTER);}
 }
-#[cfg(windows)]
 fn navigation(c:&mut Canvas,s:f32,controller:bool,p:&crate::settings::Preferences,settings:bool,theme:&Theme){
     navigation_at(c,s,0.0,controller,p,if settings{2}else{0},theme);
 }
 // Shared strip for sidebar, full Hub and Settings. x offset is in logical units.
-#[cfg(windows)]
 fn navigation_at(c:&mut Canvas,s:f32,offset:f32,controller:bool,p:&crate::settings::Preferences,active_tab:usize,theme:&Theme){
     let t=&theme.panel;
     let (l,ll,r,rl)=nav_items(p,controller);let (lw,rw)=nav_widths(p,controller);
@@ -734,7 +842,6 @@ pub struct ThemeRow<'a> {
 }
 
 /// The settings pages: the root list of categories, or one category's rows.
-#[cfg(windows)]
 pub fn preferences(p:&crate::settings::Preferences,page:usize,selected:usize,s:f32,height:i32,saved:bool,capture:Option<Option<usize>>,pad_capture:Option<u16>,capture_error:bool,capture_settings:usize,controller_hint:bool,_gate_installed:bool,theme:&Theme,themes:&ThemeRow)->Option<Canvas>{
     use crate::settings::{self as cfg,tr};
     let (t,f)=(&theme.panel,&theme.fonts);

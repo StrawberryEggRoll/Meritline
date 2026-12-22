@@ -129,7 +129,7 @@ pub struct Preferences { pub controller: u16, pub shortcut: usize, pub settings_
     pub duration: usize, pub interface_style:usize, pub notification_style:usize, pub preview_kind:usize, pub prompt_mode:usize }
 impl Default for Preferences {
     fn default() -> Self {
-        let controller = if cfg!(windows) { GUIDE } else { 0x8040 };
+        let controller = GUIDE;
         Self { controller, shortcut:DEFAULT_SHORTCUT, settings_pad:DEFAULT_SETTINGS_PAD, settings_key:DEFAULT_SETTINGS_KEY, achievements_pad:DEFAULT_ACHIEVEMENTS_PAD, achievements_key:DEFAULT_ACHIEVEMENTS_KEY, ps_prompts:false, pause:false, notifications:true, sound:true, volume:4, scale:5, opacity:4, right_side:false, corner:0, duration:DEFAULT_DURATION, interface_style:0, notification_style:0, preview_kind:0, prompt_mode:0 }
     }
 }

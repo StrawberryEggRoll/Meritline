@@ -77,7 +77,14 @@ fn fail(reason: &str) {
 
 fn guest_view_valid(view_base: usize, p: usize) -> bool {
     p >= view_base && view_base >= 0x10000 && (p-view_base)%32 == 0 &&
-        read::<32>(p).is_some_and(|r| &r[..4] == b"vVIE")
+        read::<32>(p).is_some_and(|r| {
+            #[cfg(windows)]
+            { &r[..4] == b"vVIE" }
+            // Linux / PengVIn: `b"vVIE"` is a Windows translator-specific magic tag;
+            // PengVIn's guest view pool stores a non-zero descriptor record at offset 0.
+            #[cfg(not(windows))]
+            { r != [0u8; 32] }
+        })
 }
 // A770. The twelve menu assets identify the bank. Other entries may vary.
 pub(super) fn catalog(root:usize)->Option<Vec<u32>> {
@@ -170,7 +177,7 @@ include!("mar/dynamic_a52.rs");
 // R28D caller 0x2258D49 and 0x1B78B6F: 10 arguments.
 // Placement is a native 37-byte initial-data record, zero-padded to 48.
 // Passing existing=0 causes a new native allocation, not a stock modification.
-type CreateTexture=unsafe extern "system" fn(
+type CreateTexture=unsafe extern "win64" fn(
     u64, *const Desc, u32, u32, *const Placement, u32, u8, *const Clear, usize, usize
 )->usize;
 
@@ -959,7 +966,7 @@ pub(super) fn mar766_start(base:usize){
 pub(super) unsafe fn ensure(base: usize, ui_thread: u32) {
     mar7652_poll(base);
     if ATTEMPTED.load(O) { return; }
-    if GetCurrentThreadId() != ui_thread { mar_report("pending", "UI callback thread"); skip("UI callback thread"); return; }
+    if super::current_thread_id() != ui_thread { mar_report("pending", "UI callback thread"); skip("UI callback thread"); return; }
     if super::index_r28b(base).is_none() { mar_report("pending", "private index"); skip("private index"); return; }
     // Expensive observation is opt-in; authorization checks remain active.
     if std::env::var("MERITLINE_MAR_DIAGNOSTICS").ok().as_deref()==Some("1") {

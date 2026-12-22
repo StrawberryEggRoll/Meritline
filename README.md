@@ -150,9 +150,9 @@ Runtime/
 
 Keep the notices supplied with the release. Console notification styles require Microsoft Edge WebView2 Runtime on Windows. No separate Meritline installer is required.
 
-### Linux (PengVIn `pengvin_mod_v2` ABI 2.5)
+### Linux (PengVIn `pengvin_mod_entry` ABI v1.6)
 
-Meritline also builds as a native Linux `x86_64` `.so` plugin (`pengvin_mod_v2` ABI 2.5) for [PengVIn](https://iris.radicle.network/z2K8fticzSEZb5PF9YDFk2GHY3V3b) (`unstable` branch), rendering natively through PengVIn's `Overlay` and `AudioV25` interfaces without WebView2 or Wine GDI.
+Meritline also builds as a native Linux `x86_64` `.so` plugin (`pengvin_mod_entry` ABI v1.6) for [PengVIn](https://iris.radicle.network/z2K8fticzSEZb5PF9YDFk2GHY3V3b) (`unstable` branch), rendering natively through PengVIn's `Overlay` and `AudioApi` interfaces without WebView2 or Wine GDI.
 
 1. Place `libachievements.so` (or rename it, e.g. `meritline.so`) in your PengVIn ASI folder (`<asi-root>/meritline.so` or `<asi-root>/plugins/meritline.so`).
 2. Configure `~/.config/PengVIn/config.toml`:
@@ -161,10 +161,11 @@ Meritline also builds as a native Linux `x86_64` `.so` plugin (`pengvin_mod_v2` 
    asi = "/path/to/asi"
    ```
 3. Launch the game normally.
-   - Settings and theme selection are stored in `<mod>.ini` next to the `.so` (e.g. `meritline.ini`).
-   - Progress (`progress.txt`), pinned achievements, custom themes (`themes/`), custom icons (`icons/`), and logs (`achievements.log`) are stored in PengVIn's `data_dir` for the plugin.
-   - The default Linux controller toggle is **LS + Y** (or **L3 + △** on PlayStation controllers, avoiding `LB` items wheel, `View + Menu` pause, and `BTN_MODE` which is not exposed in PengVIn's `Pad::buttons` ABI), and the default keyboard toggle is **Ctrl + Shift + F8**.
-
+   - Settings (`achievements.ini`), progress (`progress.txt`), pinned achievements, custom themes (`themes/`), custom icons (`icons/`), and logs (`achievements.log`) are stored in PengVIn's `data_dir` for the plugin.
+   - Open Meritline from the native **Achievements** entry in the pause menu (with its own native trophy icon), by pressing the **Xbox Guide / PS / Home** button (`PAD_EXTRA_GUIDE` via ABI v1.6 `input_more.pad_extras`), or with **Ctrl + Shift + F8** on keyboard.
+   - Additional controller combos are optional and configurable in settings (the legacy `LS + Y` default is disabled).
+   - Pressing **B** / **Back** inside the Achievement Hub closes the overlay directly back to the game or pause menu.
+   - Toast and sound toggles are also exposed in PengVIn's Mod Menu via `config`, and the toggle hotkey is registered under `toggle_hub` via `actions`.
 
 ## Controls
 

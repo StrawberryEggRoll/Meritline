@@ -15,38 +15,59 @@ unsafe fn guards(base: usize) -> Result<(), &'static str> {
     let device=ptr(base,0x8759D00).ok_or("MAR guest device")?;
     let vt=ptr(device,0).ok_or("MAR guest vtable")?;
     let f=ptr(vt,0x18).ok_or("MAR guest slot")?;
-    let host=images().into_iter().find(|m|clancy_owned(m,f,24)).ok_or("MAR graphics owner missing")?;
-    log(&format!("PAUSE06 MAR R48F owner={}",host.name));
-    // Capture live slot evidence even when the first legacy guard fails.
-    for (kind, table, offsets) in [("guest",Some(vt),&[0x18usize,0x80,0x88,0x90,0xa0,0xa8,0x230,0x238][..]),("placed",ptr(base,0x75DF048).and_then(|p|ptr(p,0)),&[0x428usize][..])] {
-        for &off in offsets {
-            let f=table.and_then(|p|ptr(p,off));
-            let owned=f.is_some_and(|p|clancy_owned(&host,p,128));
-            if owned { if let Some(addr)=f { mar3_a2_capture(&host,&format!("{kind}:{off:#x}"),addr); } }
-            let body=if owned {f.and_then(|p|read::<128>(p))} else {None};
-            log(&format!("PAUSE06 MAR3 A1 slot={kind}:{off:#x} owned={owned} address={f:?} body={body:02x?}"));
+    // Linux / PengVIn: Windows host modules (clancy.exe / larp.exe) and PE unwind
+    // tables do not exist here. Use ABI v1.6 `regions.query` to confirm the guest
+    // device vtable slot points into PengVIn's own stubs (`OWNER_IMAGE`).
+    #[cfg(not(windows))]
+    {
+        let owner = crate::linux_runtime::platform_query_region_owner(f);
+        log(&format!("PAUSE06 MAR PENGVIN device={device:#x} vt={vt:#x} slot={f:#x} region_owner={owner:?}"));
+        if owner == Some(crate::pengvin_abi::OWNER_IMAGE) {
+            log("PAUSE06 MAR PENGVIN profile=pengvin PASS");
+            return Ok(());
         }
+        return Err("MAR pengvin graphics owner unverified");
     }
+    #[cfg(windows)]
+    {
+        let host=images().into_iter().find(|m|clancy_owned(m,f,24)).ok_or("MAR graphics owner missing")?;
+        log(&format!("PAUSE06 MAR R48F owner={}",host.name));
+        // Capture live slot evidence even when the first legacy guard fails.
+        for (kind, table, offsets) in [("guest",Some(vt),&[0x18usize,0x80,0x88,0x90,0xa0,0xa8,0x230,0x238][..]),("placed",ptr(base,0x75DF048).and_then(|p|ptr(p,0)),&[0x428usize][..])] {
+            for &off in offsets {
+                let f=table.and_then(|p|ptr(p,off));
+                let owned=f.is_some_and(|p|clancy_owned(&host,p,128));
+                if owned { if let Some(addr)=f { mar3_a2_capture(&host,&format!("{kind}:{off:#x}"),addr); } }
+                let body=if owned {f.and_then(|p|read::<128>(p))} else {None};
+                log(&format!("PAUSE06 MAR3 A1 slot={kind}:{off:#x} owned={owned} address={f:?} body={body:02x?}"));
+            }
+        }
 
-    let a=clancy_profile(base,&host);
-    if a.is_ok(){log("PAUSE06 MAR R48F profile=family1 PASS");return Ok(());}
-    let b=larp_profile(base,&host);
-    if b.is_ok(){log("PAUSE06 MAR R48F profile=family2 PASS");return Ok(());}
-    let c=vodka_adaptive_profile(base,&host);
-    if c.is_ok(){log("PAUSE06 MAR R48F profile=family3 PASS");return Ok(());}
-    log(&format!("PAUSE06 MAR R48F blocked family1={a:?} family2={b:?} family3={c:?}"));
+        let a=clancy_profile(base,&host);
+        if a.is_ok(){log("PAUSE06 MAR R48F profile=family1 PASS");return Ok(());}
+        let b=larp_profile(base,&host);
+        if b.is_ok(){log("PAUSE06 MAR R48F profile=family2 PASS");return Ok(());}
+        let c=vodka_adaptive_profile(base,&host);
+        if c.is_ok(){log("PAUSE06 MAR R48F profile=family3 PASS");return Ok(());}
+        log(&format!("PAUSE06 MAR R48F blocked family1={a:?} family2={b:?} family3={c:?}"));
 
-    Err("MAR no verified graphics profile")
+        Err("MAR no verified graphics profile")
+    }
 }
 
 // R49A: evidence only. Never authorizes a native call or changes a profile.
 
 
 // R49B: read-only complete unwind-covered function evidence; never grants authorization.
+#[cfg(windows)]
 #[link(name="ntdll")]
 extern "system" {
     #[link_name="RtlLookupFunctionEntry"]
     fn mar_r49b_lookup(pc: u64, image_base: *mut u64, history: *mut core::ffi::c_void) -> *const u32;
+}
+#[cfg(not(windows))]
+unsafe fn mar_r49b_lookup(_pc: u64, _image_base: *mut u64, _history: *mut core::ffi::c_void) -> *const u32 {
+    core::ptr::null()
 }
 
 
