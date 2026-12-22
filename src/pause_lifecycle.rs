@@ -760,6 +760,9 @@ unsafe extern "win64" fn text_lookup(ctx:*mut c_void,hash:u32,flag:u32)->*const 
         let native=if ctx.is_null(){None}else{
             probe_native_label(f(ctx,SETTINGS_LABEL,flag) as usize,profile)
         };
+        if let Some(l) = native {
+            crate::locale::observe_native(l);
+        }
         let locale=native.unwrap_or(profile);
         let source=if native.is_some(){"native_menu"}else{"title_profile"};
         let stamp=(locale as usize)*2+(native.is_some() as usize);

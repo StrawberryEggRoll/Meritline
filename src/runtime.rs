@@ -510,6 +510,7 @@ fn ui(rx: Receiver<(u32, u32)>) {
     let mut prev_pad = [0u16;5];
     let mut stick_nav = stick_nav::StickNav::new();
     let mut last_locale = Instant::now() - Duration::from_secs(5);
+    let mut lang01_last = crate::locale::active();
     let mut previous_locale_read: Option<Option<(crate::locale::Locale,u32)>> = None;
     log("title language: reading native SettingsProfileSettings; no Windows/LARP fallback");
     let mut last_stats = Instant::now();
@@ -541,6 +542,16 @@ fn ui(rx: Receiver<(u32, u32)>) {
             // A temporary read failure during a profile write does not erase the last known language.
             if let Some((l,_))=reading { if l != crate::locale::Locale::Unknown && l != crate::locale::active() { crate::locale::set(l); list_dirty = true; } }
         }
+        let lang01_current = crate::locale::active();
+        if lang01_current != lang01_last {
+            log(&format!(
+                "LANG01 effective language: {:?} -> {:?}",
+                lang01_last, lang01_current
+            ));
+            lang01_last = lang01_current;
+            list_dirty = true;
+        }
+
         // Saved changes to the active theme file show while the game runs.
         if last_theme_poll.elapsed() >= Duration::from_secs(1) {
             last_theme_poll = Instant::now();

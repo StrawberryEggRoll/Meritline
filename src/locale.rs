@@ -6,8 +6,29 @@ pub enum Locale { Unknown=0, Pt=1, En=2, Ru=3, Es=4, Fr=5, De=6, It=7, Pl=8, Ko=
 const ALL: [Locale; 15] = [Locale::Unknown,Locale::Pt,Locale::En,Locale::Ru,Locale::Es,Locale::Fr,Locale::De,Locale::It,Locale::Pl,Locale::Ko,Locale::ZhCn,Locale::ZhTw,Locale::Ja,Locale::PtPt,Locale::Tr];
 static GAME: AtomicU8=AtomicU8::new(0);
 fn get(a:&AtomicU8)->Locale { ALL.get(a.load(Ordering::Relaxed) as usize).copied().unwrap_or(Locale::Unknown) }
-pub fn active()->Locale { match get(&GAME) { Locale::Unknown=>Locale::En, l=>l } }
-pub fn set(l:Locale){ GAME.store(l as u8, Ordering::Relaxed); }
+pub fn active() -> Locale {
+    let native = get(&NATIVE);
+    if native != Locale::Unknown {
+        return native;
+    }
+    match get(&GAME) {
+        Locale::Unknown => Locale::En,
+        l => l,
+    }
+}
+static NATIVE: AtomicU8 = AtomicU8::new(0);
+
+pub fn observe_native(l: Locale) {
+    if l != Locale::Unknown {
+        NATIVE.store(l as u8, Ordering::Release);
+    }
+}
+
+pub fn set(l: Locale) {
+    if l != Locale::Unknown {
+        GAME.store(l as u8, Ordering::Release);
+    }
+}
 pub fn ui()->Locale { active() }
 
 const INTERFACE: &str = include_str!("interface_catalog.tsv");
