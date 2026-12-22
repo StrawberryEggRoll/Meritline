@@ -17,6 +17,8 @@ fn layout(pid:u32,r:&[u8])->Option<Layout>{
     if r.len()<buttons+3||r.len()<triggers+2||r.len()<sticks+4{return None;}
     Some(Layout{sticks,triggers,buttons,touch,full_bt,ds4})
 }
+/// Left stick as x, y bytes: 0 is left or up, 128 is centred.
+pub(crate) fn left_stick(pid:u32,r:&[u8])->Option<(u8,u8)>{let at=layout(pid,r)?.sticks;Some((r[at],r[at+1]))}
 pub(crate) fn button_offset(pid:u32,r:&[u8])->Option<usize>{Some(layout(pid,r)?.buttons)}
 fn crc(r:&[u8])->u32 {let mut c=!0u32;for b in std::iter::once(&0xa1u8).chain(r){c^=*b as u32;for _ in 0..8{c=(c>>1)^(0xedb88320 & (c&1).wrapping_neg());}} !c}
 // R45M: consume Cross only, preserving all other report fields.

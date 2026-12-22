@@ -481,14 +481,13 @@ impl Hub{
             return Outcome::Changed;
         }
         if self.settings_open{
-            let next=match a{Action::Up=>self.settings_selected.saturating_sub(1),Action::Down=>(self.settings_selected+1).min(lay::SETTINGS_ROWS-1),_=>return Outcome::None};
+            let next=match a{Action::Up|Action::Down=>lay::cycled(lay::SETTINGS_ROWS,self.settings_selected,matches!(a,Action::Down)),_=>return Outcome::None};
             if next==self.settings_selected{return Outcome::None;}
             self.settings_selected=next;return Outcome::Changed;
         }
         if self.support_open{
             return match a{
-                Action::Up=>self.select_community(self.community_selected.saturating_sub(1)),
-                Action::Down=>self.select_community(self.community_selected.saturating_add(1)),
+                Action::Up|Action::Down=>self.select_community(lay::cycled(lay::COMMUNITY_ROWS,self.community_selected,matches!(a,Action::Down))),
                 Action::Prev=>self.move_credit_page(false),
                 Action::Next=>self.move_credit_page(true),
                 Action::Pin if self.community_selected==0=>Outcome::OpenSupport,
@@ -503,8 +502,12 @@ impl Hub{
         let (page,row)=lay::split(n,lay::position(n,self.page,self.selected));
         self.page=page;self.selected=row;
         match a{
-            Action::Up|Action::Down|Action::Prev|Action::Next=>{
-                let step=match a{Action::Up=>-1,Action::Down=>1,Action::Prev=>-(lay::ROWS as i32),_=>lay::ROWS as i32};
+            Action::Up|Action::Down=>{
+                let (page,row)=lay::split(n,lay::cycled(n,lay::position(n,self.page,self.selected),matches!(a,Action::Down)));
+                self.page=page;self.selected=row;
+            },
+            Action::Prev|Action::Next=>{
+                let step=if matches!(a,Action::Prev){-(lay::ROWS as i32)}else{lay::ROWS as i32};
                 let (page,row)=lay::moved(n,self.page,self.selected,step);
                 self.page=page;self.selected=row;
             },
@@ -1112,6 +1115,9 @@ pub fn render(hub:&Hub,p:&Progress,icons:&[Option<Icon>],ps:bool,g:Geometry,_can
     h.pins.clear();h.leave();
     for _ in 0..8{h.action(Action::Down,&p,false,false);}
     assert_eq!((h.page,h.selected),(1,0));
+    for _ in 0..9{h.action(Action::Up,&p,false,false);}
+    assert_eq!(h.pause_selected_achievement(&p,false),Some(LIST.len()-1));
+    h.action(Action::Down,&p,false,false);assert_eq!((h.page,h.selected),(0,0));
     assert!(h.action(Action::Search,&p,false,false)==Outcome::None);
     assert!(h.action(Action::Sort,&p,false,false)==Outcome::None);
     assert!(!h.editing);assert!(h.query.is_empty());
@@ -1125,12 +1131,17 @@ pub fn render(hub:&Hub,p:&Progress,icons:&[Option<Icon>],ps:bool,g:Geometry,_can
     assert_eq!(h.click(1300.,380.,&p,false,false),Outcome::None);
     assert_eq!(h.action(Action::Down,&p,false,false),Outcome::Changed);
     assert_eq!(h.pause_community_selection(),Some(2));
-    assert_eq!(h.action(Action::Down,&p,false,false),Outcome::None);
+    assert_eq!(h.action(Action::Down,&p,false,false),Outcome::Changed);
+    assert_eq!(h.pause_community_selection(),Some(0));
+    assert_eq!(h.action(Action::Up,&p,false,false),Outcome::Changed);
+    assert_eq!(h.pause_community_selection(),Some(2));
     assert_eq!(h.click(100.,250.,&p,false,false),Outcome::Changed);
     assert_eq!(h.pause_community_selection(),Some(0));
     assert_eq!(h.click(1300.,380.,&p,false,false),Outcome::OpenSupport);
     assert_eq!(h.click(1060.,116.,&p,false,false),Outcome::None);
     h.action(Action::Left,&p,false,false);assert_eq!(h.pause_tab_index(),Some(4));
+    h.action(Action::Up,&p,false,false);assert_eq!(h.settings_selected,pause_layout_r38::SETTINGS_ROWS-1);
+    h.action(Action::Down,&p,false,false);assert_eq!(h.settings_selected,0);
     assert_eq!(h.action(Action::Down,&p,false,false),Outcome::Changed);assert_eq!(h.settings_selected,1);
     assert_eq!(h.action(Action::Pin,&p,false,false),Outcome::None);
     assert_eq!(h.click(100.,380.,&p,false,false),Outcome::Changed);assert_eq!(h.settings_selected,2);
