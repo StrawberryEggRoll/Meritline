@@ -13,13 +13,13 @@ A native, console-inspired achievement experience for compatible GTA VI PC runti
 
 **54 achievements · 1,000 Gamerscore · 14 languages**
 
-[What's new](#whats-new-in-v170) · [Installation](#installation) · [Features](#features) · [Build from source](#building-from-source) · [Community](#community)
+[What's new](#whats-new-in-v180) · [Installation](#installation) · [Features](#features) · [Build from source](#building-from-source) · [Community](#community)
 
 </div>
 
 Meritline brings real-time achievement tracking, console-inspired notifications, native playtime and a dedicated Achievement Hub directly into your game.
 
-**One DLL. No external launcher. No ScriptHook VI dependency.**
+**One native plugin. Windows and Linux. No external Meritline launcher. No ScriptHook VI dependency on Windows.**
 
 <p align="center">
   <a href="https://youtu.be/sxliLSdaMH4">
@@ -28,7 +28,31 @@ Meritline brings real-time achievement tracking, console-inspired notifications,
 </p>
 <p align="center">Built for players. Shaped by the community.</p>
 
-## What's New in v1.7.0
+## What's New in v1.8.0
+
+### Beyond Platforms
+
+**More platforms. Better integration. A smoother experience.**
+
+- Native Linux x86_64 support through PengVIn ABI v1.6.
+- Improved Achievement Hub tabs and unified list styling.
+- Left analog stick navigation and wrapping lists.
+- Complete French localization.
+- Improved automatic game-language detection, including a fix confirmed on Victory-Bogdy.
+- Improved mouse input, Alt+Tab and multi-monitor focus handling on Windows.
+
+### Pause-menu trophy icon — Beta
+
+The new Windows trophy icon implementation is experimental. We are exploring a better, more native approach and hope the current solution resolves compatibility issues across all ports. Universal compatibility is not yet guaranteed. Please report any issues.
+
+### Contributors
+
+- [@TN-1](https://github.com/TN-1) — Native Linux and PengVIn integration.
+- [@JGtm](https://github.com/JGtm) — French localization, controller navigation and Achievement Hub improvements.
+
+Additional Linux and runtime-specific regression testing remains ongoing.
+
+## Previous Release — v1.7.0
 
 ### Beyond Signatures
 
@@ -108,7 +132,7 @@ Customize controller and keyboard shortcuts, button prompts, notification behavi
 
 ### Built-in Updater
 
-Check stable GitHub releases directly from Meritline. The updater is designed to verify release integrity and install updates after the game closes. End-to-end validation with published release assets remains pending.
+On Windows, open the Meritline interface directly in the game and check for updates using the built-in updater. You can also download updates manually from [GitHub Releases](https://github.com/iamdopamine/Meritline/releases). The updater is designed to verify release integrity and install updates after the game closes. End-to-end validation with published release assets remains pending.
 
 ## Compatibility
 
@@ -123,17 +147,19 @@ Adaptive runtime development completed **35/35 regression checks** across five t
 
 The final v1.7.0 build passed **113/113 automated tests**. The runtime checks above refer to the development builds, rather than a separate full regression run of the final release binary.
 
-Meritline targets compatible Windows x64 runtimes with native plugin loading. These results apply to the tested builds, not every historical or future version. Controller support and native playtime availability may vary with runtime and device configuration.
+Meritline targets compatible Windows x64 runtimes with native plugin loading and Linux x86_64 through PengVIn. The table above documents earlier Windows development builds, not a complete v1.8.0 regression run. These results apply to the tested builds, not every historical or future version. Controller support and native playtime availability may vary with runtime and device configuration.
 
 ## Localization
 
-Meritline follows the game's saved language preference and includes achievement and interface catalogs for 14 languages:
+Meritline follows the game's language through the saved profile and supported native pause-menu detection paths and includes achievement and interface catalogs for 14 languages:
 
 English · Portuguese (Brazil) · Portuguese (Portugal) · Spanish · French · German · Italian · Russian · Polish · Korean · Simplified Chinese · Traditional Chinese · Japanese · Turkish.
 
 Changing language does not reset achievement progress. English is used until a supported language is detected. Full in-game validation of every language remains ongoing.
 
 ## Installation
+
+### Windows
 
 [![Download Achievements.dll](https://img.shields.io/badge/Download-Achievements.dll-107C10?style=for-the-badge&logo=github)](https://github.com/iamdopamine/Meritline/releases)
 
@@ -174,7 +200,7 @@ Meritline also builds as a native Linux `x86_64` `.so` plugin (`pengvin_mod_entr
 | Open / close Hub | Guide | PS | Ctrl + Shift + F8 |
 | Previous tab | LB | L1 | Q |
 | Next tab | RB | R1 | E |
-| Navigate | D-Pad | D-Pad | Arrow keys |
+| Navigate | D-Pad / Left Stick | D-Pad / Left Stick | Arrow keys |
 | Select | A | Cross | Enter |
 | Back | B | Circle | Follow on-screen prompt |
 
@@ -192,14 +218,14 @@ Keep your game saves and local achievement data when switching compatible runtim
 
 ## Building from Source
 
-### Requirements
+### Windows Requirements
 
 - Windows 10 or 11 (64-bit).
 - [Git](https://git-scm.com/downloads) and [Rust](https://rustup.rs/) stable.
 - [Visual Studio C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with Desktop development with C++ and Windows SDK.
 - [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
 
-### Build
+### Windows Build
 
 ```powershell
 git clone https://github.com/iamdopamine/Meritline.git
@@ -215,6 +241,10 @@ dist\Achievements.dll
 ```
 
 The script reports the SHA-256 hash of the compiled DLL. See [the build guide](docs/BUILD.md) for additional details. Independent builds may differ due to compiler versions, inputs and build environments.
+
+### Linux Build
+
+See the [build guide](docs/BUILD.md) for PengVIn build instructions.
 
 ## Performance and Privacy
 
@@ -234,7 +264,12 @@ Thank you to SardineCat, Stebulous, anth_iv, Zote1181, jiggs, Kuro and everyone 
 
 ## Support the Project
 
-If you enjoy Meritline, consider leaving a star on GitHub. Feedback and contributions are welcome through [Issues](https://github.com/iamdopamine/Meritline/issues) and [Pull Requests](https://github.com/iamdopamine/Meritline/pulls). You can also support ongoing development through the repository's Sponsor options, where available.
+If you enjoy Meritline, consider leaving a star on GitHub. Feedback and contributions are welcome through [Issues](https://github.com/iamdopamine/Meritline/issues) and [Pull Requests](https://github.com/iamdopamine/Meritline/pulls). If you would like to support ongoing development, you can contribute through Ko-fi or LivePix. Donations are optional.
+
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-Support-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/iamdopamine)
+[![LivePix](https://img.shields.io/badge/LivePix-Support-00BFA5?style=for-the-badge)](https://livepix.gg/iamdopamine)
+
+Ko-fi — from $1 · LivePix — from R$1 (Brazil).
 
 [![Star Meritline](https://img.shields.io/github/stars/iamdopamine/Meritline?style=for-the-badge&logo=github&label=Star%20Meritline)](https://github.com/iamdopamine/Meritline)
 
