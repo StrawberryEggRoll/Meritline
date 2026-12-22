@@ -13,7 +13,7 @@ A native, console-inspired achievement experience for compatible GTA VI PC runti
 
 **54 achievements · 1,000 Gamerscore · 14 languages**
 
-[What's new](#whats-new-in-v180) · [Installation](#installation) · [Features](#features) · [Build from source](#building-from-source) · [Community](#community)
+[What's new](#whats-new-in-v181) · [Installation](#installation) · [Features](#features) · [Build from source](#building-from-source) · [Community](#community)
 
 </div>
 
@@ -27,6 +27,16 @@ Meritline brings real-time achievement tracking, console-inspired notifications,
   </a>
 </p>
 <p align="center">Built for players. Shaped by the community.</p>
+
+## What's New in v1.8.1
+
+### Stability Update
+
+- Fixed an issue where the Achievement Hub could appear behind the game window.
+- Introduced adaptive window Z-order recovery.
+- Improved reliability after Alt+Tab and switching between monitors.
+- Preserved native pause-menu integration without permanent always-on-top behavior.
+- Removed temporary diagnostic logging.
 
 ## What's New in v1.8.0
 
