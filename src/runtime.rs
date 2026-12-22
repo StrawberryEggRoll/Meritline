@@ -249,6 +249,43 @@ extern "system" {
     fn r45d_get_owner(window: HANDLE, index: i32) -> isize;
 }
 
+// Read the window Z-order for adaptive Hub recovery.
+#[link(name="user32")]
+extern "system" {
+    #[link_name="GetWindow"]
+    fn hub02_get_window(h: HANDLE, command: u32) -> HANDLE;
+}
+
+// HUB04: repair only a confirmed inverted Z-order, without changing presentation or input state.
+fn hub04_order(win: HANDLE, game: HANDLE) -> Option<bool> {
+    if win.is_null() || game.is_null() || win == game { return None; }
+    unsafe {
+        let mut cursor = hub02_get_window(win, 0);
+        let (mut wi, mut gi) = (None, None);
+        for i in 0..512 {
+            if cursor.is_null() { break; }
+            if cursor == win { wi = Some(i); }
+            if cursor == game { gi = Some(i); }
+            if wi.is_some() && gi.is_some() { break; }
+            cursor = hub02_get_window(cursor, 2);
+        }
+        wi.zip(gi).map(|(w,g)| w < g)
+    }
+}
+
+fn hub04_recover(win: HANDLE, game: HANDLE) {
+    if !game_focused(game) { return; }
+    unsafe {
+        if win.is_null() || IsWindowVisible(win) == 0 || IsIconic(game) != 0
+            || r45d_get_owner(win,-8) != game as isize { return; }
+        if hub04_order(win,game) != Some(false) || !game_focused(game) { return; }
+        // HWND_TOP; NOSIZE | NOMOVE | NOACTIVATE | NOOWNERZORDER.
+        let ok = SetWindowPos(win,std::ptr::null_mut(),0,0,0,0,
+            0x1 | 0x2 | 0x10 | 0x200) != 0;
+        log(&format!("HUB04 recovery setpos={ok} above={:?}",hub04_order(win,game)));
+    }
+}
+
 // Owned, non-topmost pause surface follows the game's Z order, not the desktop.
 fn pause_owner(win: HANDLE, owner: HANDLE) -> bool {
     unsafe {
@@ -466,6 +503,7 @@ fn ui(rx: Receiver<(u32, u32)>) {
     let mut nav_sound=pause_audio_r38::NavSound::new();
     let mut native_suspended = false;
     let mut pause_owned = false;
+    let mut hub04_last_check: Option<Instant> = None;
     let mut native_resume_wait = false;
     let mut last_panel: Option<draw::dashboard::PanelFrame> = None;
     let mut hub_motion: Option<draw::dashboard::Motion> = None;
@@ -1052,6 +1090,14 @@ fn ui(rx: Receiver<(u32, u32)>) {
             }
         }
 
+        // Check only an already presented, owned native Hub while the game has focus.
+        // Unknown order or failed recovery leaves the original close/input paths intact.
+        if list_open && pause_visible && pause_owned && focused && rect.is_some() && last_panel.is_some() {
+            if hub04_last_check.map_or(true, |at| at.elapsed() >= Duration::from_millis(250)) {
+                hub04_last_check=Some(Instant::now());
+                hub04_recover(list_win,game);
+            }
+        } else { hub04_last_check=None; }
         // Animate cached, already rendered native DIBs, not the game or the HTML renderer.
         if let Some(mut motion)=hub_motion.take(){
             if list_open&&focused&&rect.is_some(){
