@@ -476,6 +476,19 @@ impl Hub{
         let i=pause_layout_r38::settings_hit(self.settings_start,x,y)?;
         self.select_setting(i);Some(i)
     }
+    /// Mouse wheel: turns the page in the lists and scrolls the settings by one row, with the
+    /// selection kept in view.
+    pub fn pause_wheel(&mut self,down:bool,p:&Progress,ps:bool)->Outcome{
+        use pause_layout_r38 as lay;
+        if !self.pause_page{return Outcome::None;}
+        if !self.settings_open{return self.pause_action(if down{Action::Next}else{Action::Prev},p,ps);}
+        let last=lay::settings_scroll(0,lay::SETTINGS_ROWS-1);
+        let start=if down{(self.settings_start+1).min(last)}else{self.settings_start.saturating_sub(1)};
+        if start==self.settings_start{return Outcome::None;}
+        self.settings_start=start;
+        self.settings_selected=self.settings_selected.clamp(start,lay::settings_last(start));
+        Outcome::Changed
+    }
     fn pause_action(&mut self,a:Action,p:&Progress,ps:bool)->Outcome{
         use pause_layout_r38 as lay;
         if matches!(a,Action::Back){return Outcome::Back;}
@@ -1167,6 +1180,21 @@ pub fn render(hub:&Hub,p:&Progress,icons:&[Option<Icon>],ps:bool,g:Geometry,_can
     for _ in 0..3{assert_eq!(h.pause_settings_click(978.,257.),row);}
     h.set_pause_tab(0);h.set_pause_tab(pause_layout_r38::SETTINGS_TAB);
     assert_eq!(h.pause_settings_click(978.,257.),Some(0));
+ }
+ #[test]fn wheel_turns_pages_and_scrolls_settings(){
+    let p=Progress::new();
+    let mut h=Hub::open_pause(std::env::temp_dir().join("meritline-hub-no-write-test"));
+    h.pins.clear();h.leave();
+    assert_eq!(h.pause_wheel(true,&p,false),Outcome::Changed);assert_eq!((h.page,h.selected),(1,0));
+    h.pause_wheel(false,&p,false);assert_eq!((h.page,h.selected),(0,0));
+    h.set_pause_tab(pause_layout_r38::SETTINGS_TAB);
+    assert_eq!(h.pause_wheel(false,&p,false),Outcome::None);
+    assert_eq!(h.pause_wheel(true,&p,false),Outcome::Changed);
+    assert_eq!((h.settings_start,h.settings_selected),(1,1));
+    while h.pause_wheel(true,&p,false)==Outcome::Changed{}
+    assert_eq!(pause_layout_r38::settings_last(h.settings_start),pause_layout_r38::SETTINGS_ROWS-1);
+    while h.pause_wheel(false,&p,false)==Outcome::Changed{}
+    assert_eq!((h.settings_start,h.settings_selected),(0,pause_layout_r38::settings_last(0)));
  }
  #[test]fn playtime_hidden_until_verified(){
     let mut h=Hub::open(std::env::temp_dir().join("meritline-hub-no-write-test"));

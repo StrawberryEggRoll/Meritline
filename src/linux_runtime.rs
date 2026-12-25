@@ -1639,7 +1639,12 @@ impl AppState {
             }
         }
         if wheel != 0 {
-            if !self.hub_open && !self.settings_open {
+            if self.hub_open {
+                if self.capture.is_none() && self.pad_capture.is_none() {
+                    let ps = self.prefs.effective_interface() == 3;
+                    let _ = self.hub.pause_wheel(wheel < 0, &self.progress, ps);
+                }
+            } else if !self.settings_open {
                 if wheel > 0 && self.list_page > 0 {
                     self.list_page -= 1;
                 } else if wheel < 0 && self.list_page + 1 < pages() {
@@ -2388,6 +2393,22 @@ mod tests {
         app.on_keys(&[]);
         app.on_keys(&[b'R']);
         assert_eq!(pending(&app), Some(b'R' as usize));
+    }
+
+    #[test]
+    fn wheel_moves_the_hub_except_during_a_remap() {
+        let mut app = test_app();
+        app.list_open = true;
+        app.hub_open = true;
+        app.hub.pause_page = true;
+        assert!(app.on_mouse(0, 0, 0, -1));
+        assert_eq!(app.hub.page, 1);
+        assert!(app.on_mouse(0, 0, 0, 1));
+        assert_eq!(app.hub.page, 0);
+
+        app.capture = Some((Instant::now(), false, None));
+        assert!(app.on_mouse(0, 0, 0, -1));
+        assert_eq!(app.hub.page, 0);
     }
 
     #[test]
