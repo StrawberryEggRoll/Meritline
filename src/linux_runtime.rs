@@ -797,6 +797,13 @@ impl AppState {
         }
     }
 
+    /// "Press keys...": keys that are still down (Enter on the row) have to come up first.
+    /// After a click or the pad's A none are, and `on_keys` only runs when a key changes, so
+    /// waiting for that there would swallow the first key.
+    fn key_capture(&self) -> Option<(Instant, bool, Option<usize>)> {
+        Some((Instant::now(), !self.held_vks.contains(&true), None))
+    }
+
     fn on_keys(&mut self, vks: &[u8]) {
         self.held_vks.fill(false);
         for &vk in vks {
@@ -979,7 +986,7 @@ impl AppState {
                             self.pad_capture = Some((Instant::now(), PadCapture::default()));
                             self.hub.remap_text = Some(tr("Press buttons...", "Pressione os botões...").into());
                         } else {
-                            self.capture = Some((Instant::now(), false, None));
+                            self.capture = self.key_capture();
                             self.hub.remap_text = Some(tr("Press keys...", "Pressione as teclas...").into());
                         }
                         self.capture_error = false;
@@ -1046,7 +1053,7 @@ impl AppState {
                         if self.settings_row % 2 == 0 {
                             self.pad_capture = Some((Instant::now(), PadCapture::default()));
                         } else {
-                            self.capture = Some((Instant::now(), false, None));
+                            self.capture = self.key_capture();
                         }
                         self.capture_error = false;
                     }
@@ -1315,7 +1322,7 @@ impl AppState {
                             self.pad_capture = Some((Instant::now(), PadCapture::default()));
                             self.hub.remap_text = Some(tr("Press buttons...", "Pressione os botões...").into());
                         } else {
-                            self.capture = Some((Instant::now(), false, None));
+                            self.capture = self.key_capture();
                             self.hub.remap_text = Some(tr("Press keys...", "Pressione as teclas...").into());
                         }
                         self.capture_error = false;
@@ -1377,7 +1384,7 @@ impl AppState {
                         if self.settings_row % 2 == 0 {
                             self.pad_capture = Some((Instant::now(), PadCapture::default()));
                         } else {
-                            self.capture = Some((Instant::now(), false, None));
+                            self.capture = self.key_capture();
                         }
                         self.capture_error = false;
                     }
@@ -1474,7 +1481,23 @@ impl AppState {
                         if self.hub.pause_page {
                             let g = Geometry::for_session(w, h, true);
                             let (hx, hy) = g.point(px, py);
-                            if let Some(row) = self.hub.pause_settings_click(hx, hy) {
+                            let footer = self.hub.remap_footer(hx, hy);
+                            let awaiting = self.capture.is_some() || self.pad_capture.is_some();
+                            let row = match footer {
+                                _ if awaiting => None,
+                                // "Change" stands for the selected shortcut row.
+                                Some(true) => self.hub.pause_settings_row(),
+                                _ => self.hub.pause_settings_click(hx, hy),
+                            };
+                            if awaiting {
+                                // Until the button or key is in, only "Cancel" reacts.
+                                if footer == Some(false) {
+                                    self.capture = None;
+                                    self.pad_capture = None;
+                                    self.capture_error = false;
+                                    self.hub.remap_text = None;
+                                }
+                            } else if let Some(row) = row {
                                 let before = self.prefs;
                                 match row {
                                     0..=5 => {
@@ -1487,7 +1510,7 @@ impl AppState {
                                                     .into(),
                                             );
                                         } else {
-                                            self.capture = Some((Instant::now(), false, None));
+                                            self.capture = self.key_capture();
                                             self.hub.remap_text = Some(
                                                 tr("Press keys...", "Pressione as teclas...").into(),
                                             );
@@ -1495,13 +1518,15 @@ impl AppState {
                                         self.capture_error = false;
                                     }
                                     7 | 8 => self.apply_pause_setting(row, 1),
-                                    6 | 10..=13 | 15 | 16 => {
-                                        let dir = if hx < 959.0 { -1 } else { 1 };
+                                    // Only the arrows change the value; anywhere else the
+                                    // click just selects the row (same areas as on Windows).
+                                    6 | 10..=13 | 15 | 16 if hx >= 920.0 => {
+                                        let dir = if hx < 960.0 { -1 } else { 1 };
                                         self.apply_pause_setting(row, dir);
                                     }
-                                    9 => {
-                                        let dir = if hx < 742.5 { -1 } else { 1 };
-                                        self.apply_pause_setting(row, dir);
+                                    9 if (640.0..=845.0).contains(&hx) => {
+                                        let level = ((hx - 650.0) / 185.0).clamp(0.0, 1.0);
+                                        self.prefs.volume = (level * 4.0).round() as usize;
                                     }
                                     14 => {
                                         if self.toast.is_none() && self.queue.is_empty() {
@@ -1575,7 +1600,7 @@ impl AppState {
                                         if row % 2 == 0 {
                                             self.pad_capture = Some((Instant::now(), PadCapture::default()));
                                         } else {
-                                            self.capture = Some((Instant::now(), false, None));
+                                            self.capture = self.key_capture();
                                         }
                                         self.capture_error = false;
                                     } else if self.settings_page == 2 && row == 3 {
@@ -2244,7 +2269,7 @@ pub unsafe extern "C" fn pengvin_mod_entry(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pengvin_abi::{PAD_DOWN, PAD_RIGHT_SHOULDER};
+    use crate::pengvin_abi::{PAD_A, PAD_DOWN, PAD_RIGHT_SHOULDER};
 
     fn test_app() -> AppState {
         let (_tx, rx) = mpsc::channel();
@@ -2298,6 +2323,38 @@ mod tests {
         // Now a fresh RB press switches to Hub (Next from 0 is 1).
         app.on_gamepad(0, true, rb_only);
         assert!(app.hub_open);
+    }
+
+    #[test]
+    fn remap_takes_the_first_key_once_none_is_held() {
+        let mut app = test_app();
+        app.list_open = true;
+        app.hub_open = true;
+        app.hub.pause_page = true;
+        for _ in 0..2 {
+            app.hub.action(Action::Left, &app.progress, false, true);
+        }
+        for _ in 0..5 {
+            app.hub.action(Action::Down, &app.progress, false, true);
+        }
+        let pending = |app: &AppState| app.capture.and_then(|(_, _, code)| code);
+
+        // Started with the pad: no key is down, so the first one counts.
+        app.on_gamepad(0, true, Pad { buttons: PAD_A, ..Pad::default() });
+        assert!(app.capture.is_some());
+        app.on_keys(&[b'R']);
+        assert_eq!(pending(&app), Some(b'R' as usize));
+
+        // Started with Enter: that key has to come up before another one counts.
+        app.capture = None;
+        app.on_keys(&[]);
+        app.on_keys(&[0x0d]);
+        assert!(app.capture.is_some());
+        app.on_keys(&[0x0d, b'R']);
+        assert_eq!(pending(&app), None);
+        app.on_keys(&[]);
+        app.on_keys(&[b'R']);
+        assert_eq!(pending(&app), Some(b'R' as usize));
     }
 
     #[test]
