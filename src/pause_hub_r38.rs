@@ -527,7 +527,7 @@ fn settings_preview(a:&mut Paint,hub:&Hub,p:&crate::settings::Preferences,contro
         ("Open the folder containing themes.","Abra a pasta que contém os temas."),
 ];
     if let Some(value)=&hub.remap_text { if hub.settings_selected<6 { rows[hub.settings_selected].1=value.clone(); } }
-    let start=layout::settings_start(hub.settings_selected);
+    let start=hub.settings_start;
     for i in start..rows.len(){
         let y=layout::settings_y(start,i);let group=layout::settings_group(i);
         if y-42.>=layout::SETTINGS_BOTTOM{break;}
@@ -566,7 +566,7 @@ fn settings_preview(a:&mut Paint,hub:&Hub,p:&crate::settings::Preferences,contro
         }else{label(a,&regular,&rows[i].1,550.,y,425.,72.,25.,ink,DT_RIGHT,false);}
     }
     a.rect(1010.,221.,6.,600.,3.,alpha(0xEED5F4,45));
-    let last=layout::settings_start(layout::SETTINGS_ROWS-1).max(1);
+    let last=layout::settings_scroll(0,layout::SETTINGS_ROWS-1).max(1);
     a.rect(1010.,221.+(600.-228.)*start as f32/last as f32,6.,228.,3.,alpha(0xEED5F4,125));
     let i=hub.settings_selected.min(rows.len()-1);
     label(a,&heading(),rows[i].0,1170.,179.,696.,48.,32.,fg,0,false);

@@ -204,6 +204,20 @@ mod tests{
         assert_eq!(cycled(54,53,true),0);assert_eq!(cycled(54,0,false),53);assert_eq!(cycled(54,7,true),8);
         assert_eq!(cycled(1,0,true),0);assert_eq!(cycled(0,3,false),0);
     }
+    #[test]fn settings_list_moves_only_when_it_has_to(){
+        let last=settings_scroll(0,SETTINGS_ROWS-1);
+        assert_eq!((settings_last(0),settings_last(last)),(6,SETTINGS_ROWS-1));
+        for start in 0..=last{
+            for i in 0..SETTINGS_ROWS{
+                let next=settings_scroll(start,i);
+                assert!((next..=settings_last(next)).contains(&i));
+                if (start..=settings_last(start)).contains(&i){assert_eq!(next,start);}
+            }
+            for i in start..=settings_last(start){
+                assert_eq!(settings_hit(start,100.,settings_y(start,i)+36.),Some(i));
+            }
+        }
+    }
     #[test]fn hit_test_agrees_with_drawn_rows_and_tabs(){
         assert_eq!(row_hit(100.,221.),Some(0));assert_eq!(row_hit(100.,298.),Some(0));
         assert_eq!(row_hit(100.,300.),None);assert_eq!(row_hit(100.,309.),Some(1));
@@ -215,16 +229,21 @@ mod tests{
 
 // Shared scroll geometry for the settings list, including section headers.
 pub const SETTINGS_BOTTOM:f32=821.;
-pub fn settings_start(selected:usize)->usize{
+/// First visible row once `selected` is in view. The list moves only as far as it has to,
+/// so a row stays under the mouse however often it is clicked.
+pub fn settings_scroll(start:usize,selected:usize)->usize{
     let selected=selected.min(SETTINGS_ROWS-1);
-    let mut start=0;
+    let mut start=start.min(selected);
     while settings_y(start,selected)+72.>SETTINGS_BOTTOM {start+=1;}
     start
 }
 pub fn settings_group(i:usize)->usize{if i<7{0}else if i<15{1}else{2}}
 pub fn settings_y(start:usize,i:usize)->f32{221.+(i-start) as f32*76.+(settings_group(i)-settings_group(start)) as f32*54.}
-pub fn settings_hit(selected:usize,x:f32,y:f32)->Option<usize>{
+/// Last row that fits below `start`.
+pub fn settings_last(start:usize)->usize{
+    (start..SETTINGS_ROWS).take_while(|&i|settings_y(start,i)+72.<=SETTINGS_BOTTOM).last().unwrap_or(start)
+}
+pub fn settings_hit(start:usize,x:f32,y:f32)->Option<usize>{
     if !(47.0..1000.0).contains(&x){return None;}
-    let start=settings_start(selected);
     (start..SETTINGS_ROWS).find(|&i|{let top=settings_y(start,i);top+72.<=SETTINGS_BOTTOM&&(top..top+72.).contains(&y)})
 }

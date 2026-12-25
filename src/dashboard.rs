@@ -354,7 +354,7 @@ pub struct Hub{
     pub(crate) remap_text:Option<String>,
     pause_footer:std::cell::Cell<Option<pause_layout_r38::FooterLayout>>,
     pause_update_seen:std::cell::Cell<Option<u64>>,
-    pub settings_open:bool,pub settings_selected:usize,support_open:bool,support_error:bool,community_selected:usize,credit_page:usize,
+    pub settings_open:bool,pub settings_selected:usize,settings_start:usize,support_open:bool,support_error:bool,community_selected:usize,credit_page:usize,
     playtime:native_playtime::Reader,
     pub(crate) filter:Filter,pub(crate) sort:Sort,pub(crate) page:usize,pub(crate) selected:usize,pub(crate) query:String,pub editing:bool,pub(crate) pins:BTreeSet<usize>,path:PathBuf,
     key_prev:[bool;128],search_prev:bool,edit_armed:bool,pub save_error:bool,pub(crate) focus:Focus,pub(crate) keyboard_sel:usize,query_before:String,pub(crate) keyboard_style:KeyboardStyle,cursor:usize,pub(crate) key_shift:bool,pub(crate) key_symbols:bool,pub(crate) key_accents:bool,trigger_prev:Option<[bool;2]>,pub(crate) trigger_available:bool,
@@ -362,7 +362,7 @@ pub struct Hub{
 impl Hub{
     pub fn open(path:PathBuf)->Self{
         let pins=std::fs::read_to_string(&path).ok().filter(|s|s.len()<4096).map(|s|s.lines().filter_map(|v|v.trim().parse::<usize>().ok()).filter(|&v|v>=1&&v<=LIST.len()+1).map(|v|v-1).collect()).unwrap_or_default();
-        Self{pause_page:false,remap_text:None,pause_footer:std::cell::Cell::new(None),pause_update_seen:std::cell::Cell::new(None),settings_open:false,settings_selected:0,support_open:false,support_error:false,community_selected:0,credit_page:0,playtime:native_playtime::Reader::new(),filter:Filter::All,sort:Sort::Game,page:0,selected:0,query:String::new(),editing:false,pins,path,key_prev:[false;128],search_prev:false,edit_armed:false,save_error:false,focus:Focus::Rows,keyboard_sel:0,query_before:String::new(),keyboard_style:KeyboardStyle::Xbox,cursor:0,key_shift:false,key_symbols:false,key_accents:false,trigger_prev:None,trigger_available:false}
+        Self{pause_page:false,remap_text:None,pause_footer:std::cell::Cell::new(None),pause_update_seen:std::cell::Cell::new(None),settings_open:false,settings_selected:0,settings_start:0,support_open:false,support_error:false,community_selected:0,credit_page:0,playtime:native_playtime::Reader::new(),filter:Filter::All,sort:Sort::Game,page:0,selected:0,query:String::new(),editing:false,pins,path,key_prev:[false;128],search_prev:false,edit_armed:false,save_error:false,focus:Focus::Rows,keyboard_sel:0,query_before:String::new(),keyboard_style:KeyboardStyle::Xbox,cursor:0,key_shift:false,key_symbols:false,key_accents:false,trigger_prev:None,trigger_available:false}
     }
     pub fn open_pause(path:PathBuf)->Self{
         let mut h=Self::open(path);h.pause_page=true;h
@@ -412,7 +412,7 @@ impl Hub{
         self.support_error=false;
         self.pause_update_seen.set(None);
         self.settings_open=i==pause_layout_r38::SETTINGS_TAB;
-        if self.settings_open{self.settings_selected=0;}
+        if self.settings_open{self.select_setting(0);}
         self.support_open=i==pause_layout_r38::SUPPORT_TAB;
         if self.support_open{self.community_selected=0;self.credit_page=0;}
         if !self.support_open&&!self.settings_open{self.set_filter(i);}
@@ -466,11 +466,15 @@ impl Hub{
         Key::Char(c)=>{let text:String=if self.key_shift{c.to_uppercase().collect()}else{c.to_string()};self.insert_text(&text);}
     }}self.reset();}
     pub(crate) fn remap_footer(&self,x:f32,y:f32)->Option<bool>{self.pause_footer.get().and_then(|f|f.hit(x,y)).map(|a|matches!(a,pause_layout_r38::FooterAction::Primary))}
+    fn select_setting(&mut self,i:usize){
+        self.settings_selected=i;
+        self.settings_start=pause_layout_r38::settings_scroll(self.settings_start,i);
+    }
     pub fn pause_settings_row(&self)->Option<usize>{(self.pause_page&&self.settings_open).then_some(self.settings_selected)}
     pub fn pause_settings_click(&mut self,x:f32,y:f32)->Option<usize>{
         if !self.pause_page||!self.settings_open{return None;}
-        let i=pause_layout_r38::settings_hit(self.settings_selected,x,y)?;
-        self.settings_selected=i;Some(i)
+        let i=pause_layout_r38::settings_hit(self.settings_start,x,y)?;
+        self.select_setting(i);Some(i)
     }
     fn pause_action(&mut self,a:Action,p:&Progress,ps:bool)->Outcome{
         use pause_layout_r38 as lay;
@@ -483,7 +487,7 @@ impl Hub{
         if self.settings_open{
             let next=match a{Action::Up|Action::Down=>lay::cycled(lay::SETTINGS_ROWS,self.settings_selected,matches!(a,Action::Down)),_=>return Outcome::None};
             if next==self.settings_selected{return Outcome::None;}
-            self.settings_selected=next;return Outcome::Changed;
+            self.select_setting(next);return Outcome::Changed;
         }
         if self.support_open{
             return match a{
@@ -541,8 +545,8 @@ impl Hub{
             None=>{}
         }
         if self.settings_open{
-            if let Some(index)=lay::settings_hit(self.settings_selected,x,y){
-                if index!=self.settings_selected{self.settings_selected=index;return Outcome::Changed;}
+            if let Some(index)=lay::settings_hit(self.settings_start,x,y){
+                if index!=self.settings_selected{self.select_setting(index);return Outcome::Changed;}
             }
             return Outcome::None;
         }
@@ -1150,6 +1154,19 @@ pub fn render(hub:&Hub,p:&Progress,icons:&[Option<Icon>],ps:bool,g:Geometry,_can
     h.action(Action::Right,&p,false,false);assert_eq!(h.pause_tab_index(),Some(0));
     h.swap_view(&mut side);assert!(!h.pause_page);assert!(side.pause_page);
     h.action(Action::Search,&p,false,false);assert!(h.editing);
+ }
+ #[test]fn settings_rows_stay_under_the_mouse(){
+    let p=Progress::new();
+    let mut h=Hub::open_pause(std::env::temp_dir().join("meritline-hub-no-write-test"));
+    h.set_pause_tab(pause_layout_r38::SETTINGS_TAB);
+    h.action(Action::Up,&p,false,false);
+    assert_eq!(h.settings_selected,pause_layout_r38::SETTINGS_ROWS-1);
+    // The top row of the scrolled list: every click has to hit the same setting.
+    let row=h.pause_settings_click(978.,257.);
+    assert!(row.is_some_and(|i|i>0));
+    for _ in 0..3{assert_eq!(h.pause_settings_click(978.,257.),row);}
+    h.set_pause_tab(0);h.set_pause_tab(pause_layout_r38::SETTINGS_TAB);
+    assert_eq!(h.pause_settings_click(978.,257.),Some(0));
  }
  #[test]fn playtime_hidden_until_verified(){
     let mut h=Hub::open(std::env::temp_dir().join("meritline-hub-no-write-test"));
