@@ -1714,6 +1714,11 @@ fn sanitize_hud_text(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// Text scale of PengVIn's HUD font for a height in pixels.
+fn hud_scale(px_size: f32) -> f32 {
+    (px_size / 18.0).clamp(0.45, 4.0)
+}
+
 fn draw_text_fit(
     ov: &Overlay,
     text: &str,
@@ -1730,7 +1735,7 @@ fn draw_text_fit(
     }
     let clean = sanitize_hud_text(text);
     let text = clean.as_ref();
-    let scale = (px_size / 18.0).clamp(0.45, 4.0);
+    let scale = hud_scale(px_size);
     let (mw, _mh) = ov.measure_text(text, scale);
     let fit_scale = if mw > w && mw > 0.0 {
         (scale * (w / mw)).max(0.42)
@@ -1747,6 +1752,47 @@ fn draw_text_fit(
     ov.push_clip(x, y, w, h);
     ov.draw_text(tx, ty, text, fit_scale, col, align);
     ov.pop_clip();
+}
+
+/// Splits a text at its spaces into at most `max` lines; what doesn't fit stays on the last one.
+fn wrap_lines<'a>(text: &'a str, max: usize, fits: impl Fn(&str) -> bool) -> Vec<&'a str> {
+    let mut lines = Vec::new();
+    let mut rest = text;
+    while lines.len() + 1 < max && !fits(rest) {
+        let spaces = rest.match_indices(' ').map(|(i, _)| i);
+        let Some(end) = spaces.take_while(|&i| fits(&rest[..i])).last() else {
+            break;
+        };
+        lines.push(&rest[..end]);
+        rest = &rest[end + 1..];
+    }
+    lines.push(rest);
+    lines
+}
+
+/// Like `draw_text_fit`, but first breaks a long text into as many lines as the box has room for,
+/// as `DT_WORDBREAK` does on Windows.
+fn draw_text_wrapped(
+    ov: &Overlay,
+    text: &str,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    px_size: f32,
+    col: [f32; 4],
+    align: i32,
+) {
+    let text = sanitize_hud_text(text);
+    let scale = hud_scale(px_size);
+    let glyphs = ov.measure_text(&text, scale).1.max(1.0);
+    let lines = wrap_lines(&text, (h / glyphs) as usize, |t| ov.measure_text(t, scale).0 <= w);
+    let count = lines.len() as f32;
+    let step = (glyphs * 1.25).min(h / count);
+    let top = y + (h - step * count) * 0.5;
+    for (i, line) in lines.into_iter().enumerate() {
+        draw_text_fit(ov, line, x, top + step * i as f32, w, step, px_size, col, align);
+    }
 }
 
 /// Blits a cross-platform software `draw::Canvas` to PengVIn's `Overlay`
@@ -1839,7 +1885,12 @@ fn blit_canvas(
             cmd.color.b as f32 / 255.0,
             (cmd.color.a as f32 / 255.0) * alpha,
         ];
-        draw_text_fit(
+        let draw_text = if cmd.fmt & draw::DT_WORDBREAK != 0 {
+            draw_text_wrapped
+        } else {
+            draw_text_fit
+        };
+        draw_text(
             ov,
             &cmd.text,
             ox + cmd.x * sx,
@@ -2425,6 +2476,18 @@ mod tests {
         // An actual mouse wheel or click switches back to keyboard/mouse hints.
         assert!(app.on_mouse(0, 0, 0, 1));
         assert!(!app.controller_hint);
+    }
+
+    #[test]
+    fn long_text_uses_the_lines_it_has() {
+        let fits = |t: &str| t.chars().count() <= 20;
+        assert_eq!(wrap_lines("Complete Chapter 1.", 2, fits), ["Complete Chapter 1."]);
+        let long = "Rob 3 shops back-to-back with your partner";
+        assert_eq!(wrap_lines(long, 1, fits), [long]);
+        assert_eq!(wrap_lines(long, 2, fits), ["Rob 3 shops", "back-to-back with your partner"]);
+        assert_eq!(wrap_lines(long, 9, fits), ["Rob 3 shops", "back-to-back with", "your partner"]);
+        // Nothing to break at: left as it is, `draw_text_fit` shrinks it.
+        assert_eq!(wrap_lines("Donaudampfschifffahrtsgesellschaft", 2, fits).len(), 1);
     }
 
     #[test]
