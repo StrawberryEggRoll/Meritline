@@ -937,10 +937,23 @@ impl AppState {
             self.settings_page = 0;
             self.settings_row = 0;
         } else if keyboard_pressed && self.release_deadline.is_none() {
-            self.hub_open = false;
-            self.hub.leave();
+            // The same page as the host hotkey and Guide, not the legacy sidebar list.
             self.list_open = !self.list_open;
+            self.hub_open = self.list_open;
+            self.hub.pause_page = true;
             self.settings_open = false;
+            if !self.list_open {
+                self.hub.leave();
+            }
+        // In the full Hub, Q/E cycle its tabs like LB/RB in `on_gamepad`.
+        } else if self.list_open
+            && self.hub_open
+            && !self.hub.editing
+            && (settings_pressed || ach_pressed)
+        {
+            let ps = self.prefs.effective_interface() == 3;
+            let step = if settings_pressed { Action::Right } else { Action::Left };
+            let _ = self.hub.action(step, &self.progress, ps, true);
         } else if self.list_open && ((!self.hub_open || !self.hub.editing) && (settings_pressed || ach_pressed)) {
             let current = if self.hub_open {
                 1
@@ -2323,6 +2336,26 @@ mod tests {
         // Now a fresh RB press switches to Hub (Next from 0 is 1).
         app.on_gamepad(0, true, rb_only);
         assert!(app.hub_open);
+    }
+
+    #[test]
+    fn keyboard_opens_the_hub_and_cycles_its_tabs() {
+        let mut app = test_app();
+        app.prefs.shortcut = settings::CTRL | settings::SHIFT | 0x78;
+        let chord = [0x11, 0x10, 0x78];
+        app.on_keys(&chord);
+        assert!(app.list_open && app.hub_open && app.hub.pause_page);
+
+        for (key, tab) in [(b'E', 1), (b'Q', 0), (b'Q', 5), (b'Q', 4), (b'E', 5), (b'E', 0)] {
+            app.on_keys(&[]);
+            app.on_keys(&[key]);
+            assert!(app.hub_open && !app.settings_open);
+            assert_eq!(app.hub.pause_tab_index(), Some(tab));
+        }
+
+        app.on_keys(&[]);
+        app.on_keys(&chord);
+        assert!(!app.list_open && !app.hub_open && !app.settings_open);
     }
 
     #[test]
