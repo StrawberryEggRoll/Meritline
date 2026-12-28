@@ -5,6 +5,11 @@ use crate::win::{wide, GetModuleHandleW, GetProcAddress, HANDLE};
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
+#[link(name="kernel32")]
+extern "system" {
+    fn GetModuleHandleExW(flags:u32,name:*const u16,module:*mut HANDLE)->i32;
+    fn FreeLibrary(module:HANDLE)->i32;
+}
 
 const INIT_GAMEPAD: u32 = 0x2000;
 const SONY: u16 = 0x054c;
@@ -81,8 +86,16 @@ fn api() -> Option<&'static Api> {
     let module = unsafe { GetModuleHandleW(wide("SDL3.dll").as_ptr()) };
     if module.is_null() { return None; }
     API.get_or_init(|| {
-        let api = unsafe { Api::load(module) };
-        if api.is_none() { crate::runtime::log("controller: the host's SDL3 lacks a needed function; XInput and Sony HID only"); }
+        // Retain the loaded module while the cached function pointers are used.
+        // GetModuleHandleExW never loads an absent SDL library.
+        let mut held=std::ptr::null_mut();
+        if unsafe{GetModuleHandleExW(0,wide("SDL3.dll").as_ptr(),&mut held)}==0{return None;}
+        let api=unsafe{Api::load(held)};
+        if api.is_none(){
+            unsafe{let _=FreeLibrary(held);}
+            crate::runtime::log("controller: the host's SDL3 lacks a needed function; XInput and Sony HID only");
+        }
+        // On success the process retains the reference for the lifetime of API.
         api
     }).as_ref()
 }
@@ -121,7 +134,7 @@ impl Api {
         let mut count = 0;
         let ids = (self.list)(&mut count);
         if !ids.is_null() {
-            for &id in std::slice::from_raw_parts(ids, count.max(0) as usize) {
+            for &id in std::slice::from_raw_parts(ids, count.clamp(0,64) as usize) {
                 let pad = (self.from_id)(id);
                 if pad.is_null() { continue; } // Not opened by the host.
                 let path = (self.path)(pad);

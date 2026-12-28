@@ -227,7 +227,15 @@ pub(super) unsafe fn run(){
             reported=true;
             for m in images(){report_layout_failure(&m);}
         }
-        if t.elapsed()>Duration::from_secs(120){log("PAUSE06 SKIP exact layout not found (possibly unsupported or already hooked)");return;}
+        if t.elapsed()>Duration::from_secs(120){
+            #[cfg(windows)]
+            {
+                let summary=images().into_iter().filter(|m|m.name.starts_with("larp")||m.size==SIZE)
+                    .map(|m|format!("{}:{:#x}",m.name,m.size)).collect::<Vec<_>>().join(", ");
+                log(&format!("PAUSE183 verified layout expected_size={SIZE:#x}; candidate_images=[{summary}]; native insertion remains disabled"));
+            }
+            log("PAUSE06 SKIP exact layout not found (possibly unsupported or already hooked)");return;
+        }
         std::thread::sleep(Duration::from_millis(500));
     };
     if !matches_layout(&image){log("PAUSE06 SKIP layout changed");return;}
@@ -821,11 +829,15 @@ include!("mar/resolver.rs");
 unsafe fn install_text_hook(base:usize)->bool{
     #[cfg(windows)]
     {
-        // r48a_install has checked what is there: the original bytes or a plugin's jump.
-        let target=(base+0x375D280) as *mut c_void;
+        // Recheck the exact candidate bytes while creating the trampoline.
+        let site=base+0x375D280;
+        let Some(before)=read::<12>(site) else{return false;};
+        if !executable(site) || (before!=TEXT && (before[0]!=0xe9 || before[5..]!=TEXT[5..])){return false;}
+        let target=site as *mut c_void;
         let status=MH_Initialize(); if status!=0 && status!=1{return false;}
         let mut original=std::ptr::null_mut();
         if MH_CreateHook(target,text_lookup as *const () as *mut c_void,&mut original)!=0 || original.is_null(){return false;}
+        if read::<12>(site)!=Some(before){let _=MH_RemoveHook(target);return false;}
         ORIGINAL_TEXT.store(original as usize,O);
         if MH_EnableHook(target)!=0{let _=MH_RemoveHook(target);return false;}
         return true;

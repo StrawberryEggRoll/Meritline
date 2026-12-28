@@ -518,18 +518,8 @@ impl Pe {
         None
     }
 }
-pub unsafe fn install(){
-    let main=GetModuleHandleW(std::ptr::null()) as usize;
-    let Some(host)=images().into_iter().find(|i|i.base==main) else{log("input lock: main image unavailable; no changes");return;};
-    log(&format!("input lock: host name={} image_size=0x{:x}",host.name,host.size));
-    if !host.name.ends_with(".exe"){
-        log("input lock: invalid host executable; no changes");
-        return;
-    }
-    log(&format!("input lock: ADAPTIVE PILOT01 host={}; verifying input paths",host.name));
-    let Some(pe)=Pe::open(main,host.size) else{log("input lock: invalid PE64 layout; no changes");return;};
-    let Some(slots)=pe.import_slots() else{log("input lock: invalid import table; no changes");return;};
-    let spec:[(&str,&str,usize,&AtomicUsize);12]=[
+fn input_specs()->[(&'static str,&'static str,usize,&'static AtomicUsize);12]{
+    [
         ("kernel32.dll","ReadFile",hid_gate::read as *const () as usize,&hid_gate::READ),
         ("kernel32.dll","GetOverlappedResult",hid_gate::result as *const () as usize,&hid_gate::RESULT),
         ("kernel32.dll","GetOverlappedResultEx",hid_gate::result_ex as *const () as usize,&hid_gate::RESULT_EX),
@@ -542,7 +532,131 @@ pub unsafe fn install(){
         ("sdl3.dll","SDL_PollEvent",sdl_event as *const () as usize,&SDL_EVENT),
         ("sdl3.dll","SDL_GetGamepadButton",sdl_button as *const () as usize,&SDL_BUTTON),
         ("sdl3.dll","SDL_GetGamepadAxis",sdl_axis as *const () as usize,&SDL_AXIS),
-    ];
+    ]
+}
+
+// PAD183: LARP can move its input implementation out of the launcher into a
+// separate runtime DLL. Only inspect the named runtime of the LARP host, with
+// two executable export witnesses. No guest offsets, global API detours, or
+// arbitrary third-party modules are authorized by this path.
+const LARP_HOSTS:&[&str]=&["larp.exe","larp-znver5.exe"];
+const LARP_RUNTIMES:&[&str]=&["larp_runtime.dll","larp_runtime_znver5.dll"];
+#[link(name="kernel32")]
+extern "system" {
+    fn GetModuleHandleExW(flags:u32,address:*const u16,module:*mut HANDLE)->i32;
+    fn FreeLibrary(module:HANDLE)->i32;
+}
+struct RuntimeRef(HANDLE);
+impl Drop for RuntimeRef {
+    fn drop(&mut self){unsafe{let _=FreeLibrary(self.0);}}
+}
+unsafe fn reference_image(base:usize,flags:u32)->Option<HANDLE>{
+    let mut module=std::ptr::null_mut();
+    if GetModuleHandleExW(flags|4,base as *const u16,&mut module)==0{return None;}
+    if module as usize!=base {
+        if flags&1==0 {let _=FreeLibrary(module);}
+        return None;
+    }
+    Some(module)
+}
+unsafe fn runtime_export_witness(base:usize,size:usize)->bool{
+    [b"nvi_runtime_init_v1\0".as_slice(),b"nvi_register_ped_hook_v1\0".as_slice()].iter().all(|name|{
+        let addr=GetProcAddress(base as HANDLE,name.as_ptr()) as usize;
+        addr>=base && addr-base<size && super::executable(addr)
+    })
+}
+// Keep the ORIGINAL pointers shared with the executable only when the exact
+// export agrees. Do not replace another mod's IAT hook.
+unsafe fn runtime_imports(pe:&Pe,slots:&[(String,String,usize)],name:&str)->usize{
+    let mut count=0;
+    let spec=input_specs();
+    // Completion first: never add an asynchronous HID ReadFile path alone.
+    let order=[1usize,2,0,3,4,5,6,8,9,10,11];
+    let required=slots.iter().filter(|(dll,name,_)|dll=="kernel32.dll"&&matches!(name.as_str(),"GetOverlappedResult"|"GetOverlappedResultEx")).count();
+    let mut completed=0usize;
+    for i in order {
+        let (dll,symbol,hook,store)=spec[i];
+        if i==0 && (required==0||completed!=required) {log("PAD183 runtime ReadFile skipped: completion paths not fully verified");continue;}
+        let module=GetModuleHandleW(wide(dll).as_ptr());
+        if module.is_null(){continue;}
+        let mut c=symbol.as_bytes().to_vec();c.push(0);
+        let expected=GetProcAddress(module,c.as_ptr()) as usize;
+        if expected==0 || !super::executable(expected){continue;}
+        let previous=store.load(Ordering::Acquire);
+        if previous!=0 && previous!=expected {
+            log(&format!("PAD183 runtime={} skip {symbol}: original differs",name));continue;
+        }
+        for (_,_,slot) in slots.iter().filter(|(d,n,_)|d==dll&&n==symbol) {
+            let Some(current)=read_slot(*slot) else{continue;};
+            if current!=expected {
+                log(&format!("PAD183 runtime={} skip {symbol}: import is not the resolved export",name));continue;
+            }
+            // Ensure the candidate is still within the pinned, parsed image.
+            if slot.checked_sub(pe.base).and_then(|rva|rva.checked_add(8)).map_or(true,|end|end>pe.size){continue;}
+            if store.compare_exchange(0,expected,Ordering::AcqRel,Ordering::Acquire).is_err()
+                && store.load(Ordering::Acquire)!=expected {continue;}
+            if patch_if(*slot,expected,hook){
+                hid_gate::mark(symbol);
+                if i==1||i==2{completed+=1;}
+                if symbol!="GetOverlappedResult"&&symbol!="GetOverlappedResultEx"{GATE_READY.store(true,Ordering::Release);}
+                if i==10{SDL_BUTTON_HOOKED.store(true,Ordering::Release);}
+                if i==11{SDL_AXIS_HOOKED.store(true,Ordering::Release);}
+                count+=1;
+                log(&format!("PAD183 runtime={} verified {dll}!{symbol}",name));
+            }
+        }
+    }
+    count
+}
+fn poll_runtime_imports(){
+    if cfg!(feature="diagnostic-no-input-lock") || active(){return;}
+    static POLL:OnceLock<Mutex<(Option<Instant>,bool,Instant)>>=OnceLock::new();
+    let Ok(mut state)=POLL.get_or_init(||Mutex::new((None,false,Instant::now()))).lock() else{return;};
+    if state.1 || state.0.is_some_and(|last|last.elapsed()<Duration::from_secs(3)){return;}
+    state.0=Some(Instant::now());
+    if state.2.elapsed()>Duration::from_secs(120){log("PAD183 runtime scan timeout; no further extra input hooks");state.1=true;return;}
+    unsafe{
+        let main=GetModuleHandleW(std::ptr::null()) as usize;
+        let mods=images();
+        let Some(host)=mods.iter().find(|m|m.base==main) else{return;};
+        if !LARP_HOSTS.contains(&host.name.as_str()) {state.1=true;return;}
+        let mut candidates=mods.iter().filter(|m|LARP_RUNTIMES.contains(&m.name.as_str()));
+        let Some(m)=candidates.next() else{return;}; // runtime may load late
+        if candidates.next().is_some(){log("PAD183 runtime ambiguous; no extra hooks");state.1=true;return;}
+        let Some(module)=reference_image(m.base,0) else{return;};
+        let _reference=RuntimeRef(module);
+        if !runtime_export_witness(m.base,m.size){
+            log(&format!("PAD183 runtime={} size={:#x} export witness absent; no extra hooks",m.name,m.size));
+            state.1=true;return;
+        }
+        let Some(pe)=Pe::open(m.base,m.size) else{log("PAD183 runtime invalid PE64; no extra hooks");state.1=true;return;};
+        let Some(slots)=pe.import_slots() else{log("PAD183 runtime invalid imports; no extra hooks");state.1=true;return;};
+        // Once an IAT hook can refer to us, neither image may disappear.
+        let own=key as *const () as usize;
+        let mut own_handle=std::ptr::null_mut();
+        if GetModuleHandleExW(5,own as *const u16,&mut own_handle)==0 || reference_image(m.base,1).is_none(){
+            log("PAD183 runtime DLL pin failed; no extra hooks");state.1=true;return;
+        }
+        log(&format!("PAD183 runtime={} size={:#x} export witness verified; named imports={}",m.name,m.size,slots.len()));
+        let count=runtime_imports(&pe,&slots,&m.name);
+        log(&format!("PAD183 runtime={} extra hooks={count}; gate_installed={}",m.name,installed()));
+        state.1=true;
+    }
+}
+
+pub unsafe fn install(){
+    let main=GetModuleHandleW(std::ptr::null()) as usize;
+    let Some(host)=images().into_iter().find(|i|i.base==main) else{log("input lock: main image unavailable; no changes");return;};
+    log(&format!("input lock: host name={} image_size=0x{:x}",host.name,host.size));
+    if !host.name.ends_with(".exe"){
+        log("input lock: invalid host executable; no changes");
+        return;
+    }
+    log(&format!("input lock: ADAPTIVE PILOT01 host={}; verifying input paths",host.name));
+    let Some(pe)=Pe::open(main,host.size) else{log("input lock: invalid PE64 layout; no changes");return;};
+    let Some(slots)=pe.import_slots() else{log("input lock: invalid import table; no changes");return;};
+    log(&format!("PAD183 main image={} named imports={}",host.name,slots.len()));
+    let spec=input_specs();
     let mut count=0;
     for (dll,name,hook,store) in spec {
         let module=GetModuleHandleW(wide(dll).as_ptr());
@@ -641,6 +755,8 @@ unsafe fn desktop_cached(base:usize){
     }
 }
 pub fn poll_sdl(){
+    if cfg!(feature="diagnostic-no-input-lock"){return;}
+    poll_runtime_imports();
     static POLL:OnceLock<Mutex<(Instant,u8)>>=OnceLock::new();
     let base=HOST.load(Ordering::Acquire);
     if base==0{return;}
@@ -684,6 +800,15 @@ pub fn poll_sdl(){
         let sec=opt+240;put(&mut b,sec,b".data\0\0\0");put(&mut b,sec+8,&0x800u32.to_le_bytes());put(&mut b,sec+12,&0x1000u32.to_le_bytes());put(&mut b,sec+36,&0xc0000040u32.to_le_bytes());
         put(&mut b,0x400,&0x500u32.to_le_bytes());put(&mut b,0x40c,&0x600u32.to_le_bytes());put(&mut b,0x410,&0x700u32.to_le_bytes());
         put(&mut b,0x500,&0x800u64.to_le_bytes());put(&mut b,0x600,b"USER32.dll\0");put(&mut b,0x802,b"GetAsyncKeyState\0");b
+    }
+    #[test] fn split_runtime_scope_is_exact(){
+        assert!(LARP_HOSTS.contains(&"larp.exe"));
+        assert!(LARP_HOSTS.contains(&"larp-znver5.exe"));
+        assert!(!LARP_HOSTS.contains(&"vodka.exe"));
+        assert!(LARP_RUNTIMES.contains(&"larp_runtime.dll"));
+        assert!(LARP_RUNTIMES.contains(&"larp_runtime_znver5.dll"));
+        assert!(!LARP_RUNTIMES.contains(&"larp_runtime-other.dll"));
+        assert!(!LARP_RUNTIMES.contains(&"SDL3.dll"));
     }
     #[test] fn pe_discovers_named_import(){let b=fixture();let base=b.as_ptr() as usize;let p=Pe::open(base,b.len()).unwrap();assert_eq!(p.data,Some((base+0x1000,base+0x1800)));assert_eq!(p.import_slots().unwrap(),vec![("user32.dll".into(),"GetAsyncKeyState".into(),base+0x700)]);}
     #[test] fn pe_rejects_out_of_bounds_imports(){let mut b=fixture();b[0x98+120..0x98+124].copy_from_slice(&0x1fffu32.to_le_bytes());assert!(Pe::open(b.as_ptr() as usize,b.len()).is_none());}

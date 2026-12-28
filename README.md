@@ -30,7 +30,7 @@ Meritline brings real-time achievement tracking, console-inspired notifications,
 
 ## v1.8.3 maintenance candidate
 
-The development branch adds reusable Windows notification-host slots, a read-only SDL3 fallback when XInput/Sony HID controllers are absent, a Linux Unicode text path, a public Windows Community Build, and explicit opt-in installation directories. These changes are pending build and in-game verification, including tests with a Steam Controller and Linux localization. The published stable release remains v1.8.2 until the candidate is validated.
+The development branch adds reusable Windows notification-host slots, read-only SDL3 controller support alongside XInput and Sony HID (PR #18), cooperative pause-menu text resolver hooks (PR #19), an experimental verified-input-path extension for LARP split runtimes, a Linux Unicode text path, a public Windows Community Build, and explicit opt-in installation directories. These changes are pending build and in-game verification, including tests with a Steam Controller and Linux localization. The published stable release remains v1.8.2 until the candidate is validated. Thanks to @FluidExtractor for PRs #18 and #19. LMB v0.9.1 native pause insertion, achievement capture and complete input isolation are not yet confirmed.
 
 ## What's New in v1.8.2
 
@@ -307,7 +307,7 @@ Join our Fluxer community to follow development, share feedback, suggest feature
 
 [![Join our community](https://img.shields.io/badge/Join_our_community-Fluxer-5865F2?style=for-the-badge)](https://fluxer.gg/rHJRWvaw)
 
-Thank you to SardineCat, Stebulous, anth_iv, Zote1181, jiggs, Kuro, TN-1, JGtm, StrawberryEggRoll, Jrapha and everyone contributing feedback, testing and development. These ten community members are also recognized in the in-game Hub credits.
+Thank you to SardineCat, Stebulous, anth_iv, Zote1181, jiggs, Kuro, TN-1, JGtm, StrawberryEggRoll, Jrapha, FluidExtractor and everyone contributing feedback, testing and development. These eleven community members are also recognized in the in-game Hub credits.
 
 ## Support the Project
 

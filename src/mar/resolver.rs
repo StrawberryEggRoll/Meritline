@@ -12,7 +12,7 @@ unsafe fn r48a_install(base:usize)->bool{
         let direct=R48A_DIRECT.load(O);
         if direct!=0{return direct==site && executable(site) && read::<5>(site)==Some(R48A_DIRECT_BYTES.get().copied().unwrap_or([0;5]));}
         if R47F_RELAY.load(O)!=0{return r47f_install(base);}
-        let plugin=r48a_hook_owner(site).filter(|name|!name.ends_with(".exe"));
+        let plugin=r48a_hook_owner(site).filter(|name|name.ends_with(".dll")||name.ends_with(".asi"));
         if (read::<12>(site)==Some(TEXT) && executable(site)) || plugin.is_some(){
             if !install_text_hook(base){return false;}
             let Some(bytes)=read::<5>(site) else{return false;};
@@ -34,7 +34,8 @@ static R48A_DIRECT_BYTES:std::sync::OnceLock<[u8;5]>=std::sync::OnceLock::new();
 /// mod, then the game. The host's own hook (an .exe) is not shared here: see r47f_install.
 #[cfg(windows)]
 unsafe fn r48a_hook_owner(site:usize)->Option<String>{
-    if read::<12>(site)?[5..]!=TEXT[5..]{return None;}
+    let bytes=read::<12>(site)?;
+    if bytes[0]!=0xe9 || bytes[5..]!=TEXT[5..]{return None;}
     let handler=*native_trophy::mar52_chain(site)?.get(1..)?.last()?;
     images().into_iter().find(|m|handler>=m.base&&handler-m.base<m.size).map(|m|m.name)
 }
