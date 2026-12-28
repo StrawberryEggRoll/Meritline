@@ -303,11 +303,11 @@ impl Preferences {
         if c<=6&&i<=3&&s<=4&&k<=3&&p<=2 {self.corner=c;self.interface_style=i;self.notification_style=s;self.preview_kind=k;self.prompt_mode=p;}self
     }
     pub fn effective_interface(self)->usize {if self.interface_style==0 {match device(){1=>2,2|3=>3,_=>1}} else {self.interface_style}}
-    pub fn effective_notification(self)->usize {if self.notification_style==0 {match device(){1=>2,2=>4,3=>3,_=>1}} else {self.notification_style}}
+    pub fn effective_notification(self)->usize {if cfg!(all(windows,feature="community-build")){return 1;}if self.notification_style==0 {match device(){1=>2,2=>4,3=>3,_=>1}} else {self.notification_style}}
     pub fn ps_icons(self)->bool {match self.prompt_mode {1=>false,2=>true,_=>matches!(device(),2|3)}}
     pub fn prompt_label(self)->&'static str {match self.prompt_mode {1=>"Xbox",2=>"PS",_=>new_text("Automatic","Automático")}}
     pub fn interface_label(self)->&'static str { [new_text("Automatic","Automático"),"Meritline","Xbox","PlayStation"][self.interface_style.min(3)] }
-    pub fn notification_label(self)->&'static str { [new_text("Automatic","Automático"),"Meritline","Xbox Series X|S","PlayStation 4","PlayStation 5"][self.notification_style.min(4)] }
+    pub fn notification_label(self)->&'static str { if cfg!(all(windows,feature="community-build")){return "Meritline";}[new_text("Automatic","Automático"),"Meritline","Xbox Series X|S","PlayStation 4","PlayStation 5"][self.notification_style.min(4)] }
     pub fn preview_label(self)->&'static str {match self.effective_notification(){2=>[new_text("Normal","Normal"),new_text("Rare","Raro"),new_text("Mythic","Mítico")][self.preview_kind.min(2)],3|4=>[new_text("Bronze","Bronze"),new_text("Silver","Prata"),new_text("Gold","Ouro"),new_text("Platinum","Platina")][self.preview_kind.min(3)],_=>"Meritline"}}
     pub fn preview_variant(self)->Option<&'static str> {let k=self.preview_kind;match self.effective_notification(){2=>Some(["xbox-normal","xbox-rare","xbox-mythic"][k.min(2)]),3=>Some(["ps4-bronze","ps4-silver","ps4-gold","ps4-platinum"][k.min(3)]),4=>Some(["ps5-bronze","ps5-silver","ps5-gold","ps5-platinum"][k.min(3)]),_=>None}}
     pub fn position_label(self)->&'static str {if self.corner==6 {new_text("Automatic","Automático")} else {corner_name(self.notification_corner())}}
@@ -505,8 +505,8 @@ impl Preferences {
             (1,7)=>{let mut next=*self;next.controller=if self.controller==0{GUIDE}else{0};if next.shortcuts_valid(){*self=next;}},
             (1,8)=>{let d=Self::default();self.controller=d.controller;self.shortcut=d.shortcut;self.settings_pad=d.settings_pad;self.settings_key=d.settings_key;self.achievements_pad=d.achievements_pad;self.achievements_key=d.achievements_key;self.ps_prompts=false;self.prompt_mode=0;},
             (2,8)=>{let d=Self::default();self.notifications=true;self.sound=true;self.volume=4;self.corner=6;self.duration=d.duration;self.notification_style=0;self.preview_kind=0;},
-            (2,6)=>{self.notification_style=step_wrap(self.notification_style,5,dir);self.preview_kind=0;},
-            (2,7)=>{let count=match self.effective_notification(){2=>3,3|4=>4,_=>1};self.preview_kind=step_wrap(self.preview_kind,count,dir);},
+            (2,6) if !cfg!(all(windows,feature="community-build"))=>{self.notification_style=step_wrap(self.notification_style,5,dir);self.preview_kind=0;},
+            (2,7) if !cfg!(all(windows,feature="community-build"))=>{let count=match self.effective_notification(){2=>3,3|4=>4,_=>1};self.preview_kind=step_wrap(self.preview_kind,count,dir);},
             (2,4)=>self.corner=step_wrap(self.corner,7,dir),
             (2,5)=>self.duration=(self.duration as i32+dir).clamp(0,DURATIONS.len() as i32-1) as usize,
             (3,2)=>self.right_side = !self.right_side,
@@ -592,4 +592,14 @@ fn native_controller_has_an_independent_slot() {
 }
 
 #[cfg(test)]
-#[test] fn console_layout_roundtrip(){let p=Preferences{corner:5,interface_style:3,notification_style:4,preview_kind:3,prompt_mode:2,..Preferences::default()};assert_eq!(Preferences::default().with_console(p.pack_console()),p);assert_eq!(p.preview_variant(),Some("ps5-platinum"));assert_eq!(Preferences{corner:6,..p}.corner_for(2),Corner::BottomCenter);}
+#[test] fn console_layout_roundtrip(){let p=Preferences{corner:5,interface_style:3,notification_style:4,preview_kind:3,prompt_mode:2,..Preferences::default()};assert_eq!(Preferences::default().with_console(p.pack_console()),p);assert_eq!(p.preview_variant(),if cfg!(all(windows,feature="community-build")){None}else{Some("ps5-platinum")});assert_eq!(Preferences{corner:6,..p}.corner_for(2),Corner::BottomCenter);}
+
+#[cfg(all(test,windows,feature="community-build"))]
+#[test] fn community_notifications_are_native_without_overwriting_preference(){
+    let mut p=Preferences{notification_style:4,preview_kind:3,..Preferences::default()};
+    assert_eq!(p.effective_notification(),1);
+    assert_eq!(p.notification_label(),"Meritline");
+    assert_eq!(p.preview_variant(),None);
+    p.change_page(2,6,1);p.change_page(2,7,1);
+    assert_eq!((p.notification_style,p.preview_kind),(4,3));
+}

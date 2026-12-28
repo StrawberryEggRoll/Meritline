@@ -556,7 +556,7 @@ fn settings_preview(a:&mut Paint,hub:&Hub,p:&crate::settings::Preferences,contro
             let knob=if lum>0.179{Color{r:24,g:24,b:28,a:255}}else{Color{r:255,g:255,b:255,a:255}};
             a.rect(902.,y+23.,58.,26.,13.,rgb(0x302638));a.rect(903.,y+24.,56.,24.,12.,track);
             a.rect(if enabled{936.}else{906.},y+26.,20.,20.,10.,knob);
-        }else if let Some((index,total))=match i{6=>Some((p.prompt_mode,3)),10=>Some((p.corner,7)),11=>Some((p.duration,6)),12=>Some((p.notification_style,5)),13=>Some((p.preview_kind,match p.effective_notification(){2=>3,3|4=>4,_=>1})),15=>Some((p.interface_style,4)),16=>Some(theme_pos),_=>None}{
+        }else if let Some((index,total))=match i{6=>Some((p.prompt_mode,3)),10=>Some((p.corner,7)),11=>Some((p.duration,6)),12 if !cfg!(all(windows,feature="community-build"))=>Some((p.notification_style,5)),13 if !cfg!(all(windows,feature="community-build"))=>Some((p.preview_kind,match p.effective_notification(){2=>3,3|4=>4,_=>1})),15=>Some((p.interface_style,4)),16=>Some(theme_pos),_=>None}{
             label(a,&regular,&rows[i].1,550.,y,250.,72.,25.,ink,DT_RIGHT,false);
             let current=index.min(total.saturating_sub(1))+1;
             label(a,&regular,&current.to_string(),806.,y,34.,72.,25.,ink,DT_CENTER,false);

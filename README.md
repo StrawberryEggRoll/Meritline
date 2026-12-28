@@ -28,6 +28,10 @@ Meritline brings real-time achievement tracking, console-inspired notifications,
 </p>
 <p align="center">Built for players. Shaped by the community.</p>
 
+## v1.8.3 maintenance candidate
+
+The development branch adds reusable Windows notification-host slots, a read-only SDL3 fallback when XInput/Sony HID controllers are absent, a Linux Unicode text path, a public Windows Community Build, and explicit opt-in installation directories. These changes are pending build and in-game verification, including tests with a Steam Controller and Linux localization. The published stable release remains v1.8.2 until the candidate is validated.
+
 ## What's New in v1.8.2
 
 ### Community Update
@@ -222,7 +226,7 @@ Keep your game saves and local achievement data when switching compatible runtim
 - Windows 10 or 11 (64-bit).
 - [Git](https://git-scm.com/downloads) and [Rust](https://rustup.rs/) stable.
 - [Visual Studio C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with Desktop development with C++ and Windows SDK.
-- [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
+- [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) (Full Build only).
 
 ### Windows Build — Full Build
 
@@ -232,7 +236,6 @@ Keep your game saves and local achievement data when switching compatible runtim
 git clone https://github.com/iamdopamine/Meritline.git
 cd Meritline
 rustup target add x86_64-pc-windows-msvc
-git checkout v1.8.2
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Build.ps1 -SkipInstall
 ```
 
@@ -244,27 +247,30 @@ dist\Achievements.dll
 
 The script reports the SHA-256 hash of the compiled DLL. See [the build guide](docs/BUILD.md) for additional details. Independent builds may differ due to compiler versions, inputs and build environments.
 
-### Windows Community Build — Planned
+### Windows Community Build
 
-A public Community Build is planned to allow contributors to compile and test the native Achievement Hub, achievement tracking and default Meritline notifications without access to private renderer assets. Xbox and PlayStation notification renderers would remain exclusive to the Full Build.
+Build the native Achievement Hub, progress tracking and default Meritline notifications without private renderer assets or the WebView2 SDK:
 
-This build mode is not implemented in v1.8.2. No public-only Windows build command is available yet. Until then, use the official release DLL or obtain authorized renderer assets for local Windows development. Linux builds are independent of these assets.
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Build.ps1 -Community
+```
 
-The `-SkipInstall` option builds without automatically installing into a local game directory. Removal of all developer-specific paths from the repository has not yet been verified.
+Output: `dist-community/Achievements.dll`. This is a native-only development build, not the official Full Build. Xbox and PlayStation HTML notifications are available only in a Full Build. Existing notification preferences are preserved for when a Full Build is installed again.
+
+Neither build installs into a game directory by default. `-SkipInstall` remains supported for CI. To explicitly install a compiled DLL, close the game, keep a backup, and supply `-InstallDir 'D:\Games\YourPort\mods'`.
 
 ### Linux Requirements
 
 - Linux x86_64 with Git, Rust stable (via rustup), and a native C toolchain/linker.
 - A compatible PengVIn runtime to load the compiled plugin.
 
-On Debian or Ubuntu, install the basic build tools with `sudo apt install git build-essential`.
+On Debian or Ubuntu, install the basic build tools with `sudo apt install git build-essential`. For Unicode text outside the PengVIn HUD atlas, install `libpangocairo-1.0-0 fonts-dejavu-core fonts-noto-cjk` (runtime libraries and fonts; no new Cargo dependencies).
 
 ### Linux Build
 
 ```bash
 git clone https://github.com/iamdopamine/Meritline.git
 cd Meritline
-git checkout v1.8.2
 rustup target add x86_64-unknown-linux-gnu
 cargo test --locked --target x86_64-unknown-linux-gnu --lib
 cargo build --locked --release --target x86_64-unknown-linux-gnu --lib

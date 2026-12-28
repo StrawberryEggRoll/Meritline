@@ -1,11 +1,15 @@
-param([string]$RendererDir="$PSScriptRoot\private-assets\web",[string]$AudioDir="$PSScriptRoot\assets\audio",[string]$WebViewSdk="",[switch]$SkipInstall)
+param([string]$RendererDir="$PSScriptRoot\private-assets\web",[string]$AudioDir="$PSScriptRoot\assets\audio",[string]$WebViewSdk="",[switch]$SkipInstall,[switch]$Community,[string[]]$InstallDir=@())
 $ErrorActionPreference='Stop'
 $Repo=$PSScriptRoot
 $src=Join-Path $Repo 'src'
+if($SkipInstall -and $InstallDir.Count){throw 'Use either -SkipInstall or -InstallDir, not both.'}
+foreach($dir in $InstallDir){if(!(Test-Path -LiteralPath $dir -PathType Container)){throw "Missing explicit mods directory: $dir"}}
+if($Community){Write-Host 'Community build: native notifications only (no private HTML or WebView2 helper).'}else{
 foreach($name in @('playstation-renderer.html','xbox-renderer.html')){
  $file=Join-Path $RendererDir $name
  if(!(Test-Path -LiteralPath $file -PathType Leaf)){throw "Missing authorized renderer input: $file. See docs/BUILD.md."}
  if((Get-Item -LiteralPath $file).Length -lt 100){throw "Invalid renderer: $file"}
+}
 }
 if(!(Get-Command cargo -ErrorAction SilentlyContinue)){throw 'Cargo not found.'}
 $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -36,6 +40,7 @@ if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath (Join-Path $nativeBuild 'me
 }
 
 
+if(!$Community){
 $work=Join-Path $Repo 'target\renderer-host'
 New-Item -ItemType Directory -Force -Path $work|Out-Null
 if(!$WebViewSdk){
@@ -73,6 +78,7 @@ if errorlevel 1 exit /b 1
 "@ | Set-Content -LiteralPath $batch -Encoding ASCII
 & cmd.exe /d /c "`"$batch`""
 if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $hostExe)){throw 'Separate host build failed.'}
+}
 function IsPcm16([string]$p){
  if(!(Test-Path -LiteralPath $p)){return $false};$b=[IO.File]::ReadAllBytes($p)
  if($b.Length -lt 44 -or $b.Length -gt 16777216){return $false}
@@ -86,14 +92,16 @@ function IsPcm16([string]$p){
 
 $assets=Join-Path $src 'isolated_assets'
 New-Item -ItemType Directory -Force -Path $assets|Out-Null
-Copy-Item -LiteralPath $hostExe -Destination (Join-Path $assets 'MeritlineToastHost.exe') -Force
+if(!$Community){Copy-Item -LiteralPath $hostExe -Destination (Join-Path $assets 'MeritlineToastHost.exe') -Force}
 foreach($name in @('xbox-normal.wav','xbox-rare.wav','xbox-mythic.wav','ps4.wav','ps5.wav','ps5-platinum.wav')){
  $from=Join-Path $AudioDir $name;$to=Join-Path $assets $name
  if(IsPcm16 $from){Copy-Item -LiteralPath $from -Destination $to -Force;Write-Host "AUDIO OK: $name"}
  else{throw "Missing or invalid notification audio: $from"}
 }
 $oldEncoded=$env:CARGO_ENCODED_RUSTFLAGS;$oldRust=$env:RUSTFLAGS;$oldTarget=$env:CARGO_TARGET_DIR
-$buildDir=Join-Path $Repo 'target\release-build'
+$buildDir=Join-Path $Repo $(if($Community){'target\community-build'}else{'target\release-build'})
+$features=@()
+if($Community){$features=@('--features','community-build')}
 try{
  Remove-Item Env:CARGO_ENCODED_RUSTFLAGS,Env:RUSTFLAGS -ErrorAction SilentlyContinue
 
@@ -110,9 +118,9 @@ try{
   $version=[string]$packages[0].version
   if($version -cnotmatch '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$'){throw 'Build requires stable version in Cargo.toml.'}
   Write-Host "Meritline version: $version"
-  & cargo test --locked --target x86_64-pc-windows-msvc --lib
+  & cargo test --locked --target x86_64-pc-windows-msvc --lib @features
   if($LASTEXITCODE -ne 0){throw 'Cargo test failed.'}
-  & cargo build --locked --release --target x86_64-pc-windows-msvc --lib
+  & cargo build --locked --release --target x86_64-pc-windows-msvc --lib @features
   if($LASTEXITCODE -ne 0){throw 'Cargo build failed.'}
  }finally{Pop-Location}
  $dll=Join-Path $buildDir 'x86_64-pc-windows-msvc\release\achievements.dll'
@@ -121,22 +129,22 @@ try{
  foreach($marker in @("MERITLINE $version ADAPTIVE CAPTURE",'STORAGE02 selected=','PAUSE06 UI HUB OPEN','PAUSE06 R45G FOCUS CLICK','PAUSE06 R45 UPDATE READY','PAUSE06 R38 TAB AUDIO PLAY','https://api.github.com/repos/iamdopamine/Meritline/releases/latest')){
   if(!$binary.Contains($marker)){throw "Missing build marker: $marker"}
  }
- $dist=Join-Path $Repo 'dist';New-Item -ItemType Directory -Force -Path $dist|Out-Null
+ $dist=Join-Path $Repo $(if($Community){'dist-community'}else{'dist'});New-Item -ItemType Directory -Force -Path $dist|Out-Null
  Copy-Item -LiteralPath $dll -Destination (Join-Path $dist 'Achievements.dll') -Force
  Write-Host "Build OK: $dist\Achievements.dll" -ForegroundColor Green
  $hash=(Get-FileHash -LiteralPath (Join-Path $dist 'Achievements.dll') -Algorithm SHA256).Hash.ToLowerInvariant()
  if((Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant() -cne $hash){throw 'DLL copy integrity mismatch.'}
  [IO.File]::WriteAllText((Join-Path $dist 'Achievements.dll.sha256'),($hash+"  Achievements.dll"+[Environment]::NewLine),[Text.Encoding]::ASCII)
- [IO.File]::WriteAllText((Join-Path $dist 'release-tag.txt'),("v"+$version),[Text.Encoding]::ASCII)
+ if(!$Community){[IO.File]::WriteAllText((Join-Path $dist 'release-tag.txt'),("v"+$version),[Text.Encoding]::ASCII)}
+ else{[IO.File]::WriteAllText((Join-Path $dist 'COMMUNITY-BUILD.txt'),'Native-only development build. Not the official release artifact.',[Text.Encoding]::ASCII)}
  foreach($notice in @('OFL-Oswald.txt','OFL-Montserrat.txt','LICENSE-OpenSans.txt','NOTICE-OpenSans.txt')){
   Copy-Item -LiteralPath (Join-Path $src $notice) -Destination $dist -Force
  }
  Copy-Item -LiteralPath (Join-Path $vendor 'LICENSE.txt') -Destination (Join-Path $dist 'LICENSE-MinHook.txt') -Force
  Write-Host "SHA256: $hash"
- Write-Host "Release tag: v$version"
+ if(!$Community){Write-Host "Release tag: v$version"}
  if(!$SkipInstall){
-  foreach($folder in @('larpando','clancy1101')){
-   $mods=Join-Path $env:USERPROFILE "Desktop\$folder\mods"
+  foreach($mods in $InstallDir){
    if(!(Test-Path -LiteralPath $mods -PathType Container)){throw "Missing mods: $mods"}
    $dest=Join-Path $mods 'Achievements.dll'
    Copy-Item -LiteralPath (Join-Path $dist 'Achievements.dll') -Destination $dest -Force

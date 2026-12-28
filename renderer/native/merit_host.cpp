@@ -169,8 +169,24 @@ int wmain(int argc,wchar_t** argv){
     DWORD pid=wcstoul(argv[1],nullptr,10);HWND game=reinterpret_cast<HWND>(static_cast<UINT_PTR>(_wcstoui64(argv[2],nullptr,10)));
     HANDLE parent=OpenProcess(SYNCHRONIZE,FALSE,pid);DWORD owner=0;GetWindowThreadProcessId(game,&owner);
     if(!parent||owner!=pid){if(parent)CloseHandle(parent);report_event("FAIL");return 2;}
+    // argv[3] is the persistent profile under the reserved slot. Keep the
+    // independent host lease until process termination (even if the game dies).
+    std::wstring profile(argv[3]);
+    auto slash=profile.find_last_of(L"\\/");
+    HANDLE lease=INVALID_HANDLE_VALUE;
+    // Older clients passed a temporary profile. Tolerate either layout.
+    if(slash!=std::wstring::npos){
+        std::wstring lock=profile.substr(0,slash)+L"\\host.lock";
+        lease=CreateFileW(lock.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+    }
+    if(lease==INVALID_HANDLE_VALUE){CloseHandle(parent);report_event("FAIL");return 2;}
     unsigned long long active=0;bool ready=false,started=false;auto deadline=GetTickCount64()+22000;std::string pending;HANDLE input=GetStdHandle(STD_INPUT_HANDLE);
-    auto finish=[&](int code){merit_web_hide();if(active)event_id("FAIL",active);CloseHandle(parent);return code;};
+    auto finish=[&](int code){
+        merit_web_hide();if(active)event_id("FAIL",active);
+        if(g&&g->controller)g->controller->Close();
+        // Keep the lease until OS process teardown; do not race a new session.
+        CloseHandle(parent);return code;
+    };
     Bytes shell=resource(101),ps=resource(102),xb=resource(103);
     if(!shell.p||!ps.p||!xb.p||merit_web_init(shell.p,shell.n,ps.p,ps.n,xb.p,xb.n,argv[3])<0)return finish(2);
     // Positions are normalized to the game client in millionths. Convert in this

@@ -24,6 +24,9 @@ use crate::settings::{self, tr, PadCapture, PadResult, Preferences};
 use crate::state::{self, Progress, COUNT};
 use crate::theme_store::Themes;
 
+#[path="linux_unicode.rs"]
+mod linux_unicode;
+
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{c_char, c_void, CStr};
@@ -1679,7 +1682,13 @@ fn blit_canvas(
             new_id
         }
     };
-    let rgba = canvas.to_rgba();
+    let mut rgba = canvas.to_rgba();
+    // Rasterize non-atlas text before upload. ASCII keeps the original native
+    // HUD path; raster failures are handled by the original text path too.
+    let rasterized: Vec<bool> = canvas.texts.iter().map(|cmd|
+        linux_unicode::requires_unicode(&sanitize_hud_text(&cmd.text))
+        && linux_unicode::paint(cmd,&mut rgba,w,h)
+    ).collect();
     let stride = (w as u32) * 4;
     let ok = unsafe { (ov.canvas_update)(ov.ctx, id, rgba.as_ptr(), rgba.len(), stride) };
     if ok != 0 {
@@ -1719,7 +1728,8 @@ fn blit_canvas(
             tint,
         );
     }
-    for cmd in &canvas.texts {
+    for (cmd,rasterized) in canvas.texts.iter().zip(rasterized) {
+        if rasterized && ok!=0 {continue;}
         let align = if cmd.fmt & draw::DT_CENTER != 0 {
             1
         } else if cmd.fmt & draw::DT_RIGHT != 0 {

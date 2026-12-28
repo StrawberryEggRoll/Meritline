@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - 'integration/release-prs-10-14'
+      - 'maintenance/v1.8.3'
     tags:
       - 'v*.*.*'
   workflow_dispatch:
@@ -145,6 +146,32 @@ jobs:
             dist/release-tag.txt
           if-no-files-found: error
 
+  build-windows-community:
+    name: Build Windows Community (no private assets)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Setup Rust (x86_64-pc-windows-msvc)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Build and test without private assets
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path .\private-assets) { throw 'Unexpected private asset directory' }
+          & powershell -NoProfile -ExecutionPolicy Bypass -File .\Build.ps1 -Community -SkipInstall
+          if ($LASTEXITCODE -ne 0) { throw 'Community build failed' }
+          if (!(Test-Path .\dist-community\Achievements.dll)) { throw 'Community DLL missing' }
+          if (Test-Path .\dist-community\release-tag.txt) { throw 'Community build must not be a release artifact' }
+      - name: Upload Community test artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-community-test
+          path: dist-community/
+          if-no-files-found: error
+
   build-linux:
     name: Build Linux SO
     runs-on: ubuntu-latest
@@ -160,7 +187,12 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
+      - name: Install Unicode runtime libraries and fonts for tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpangocairo-1.0-0 fonts-dejavu-core fonts-noto-cjk
+
       - name: Run Linux unit tests
+        env:
+          MERITLINE_REQUIRE_UNICODE_TEST: '1'
         run: cargo test --locked --target x86_64-unknown-linux-gnu --lib
 
       - name: Build Linux shared library
@@ -196,7 +228,7 @@ jobs:
     permissions:
       contents: write
     runs-on: ubuntu-latest
-    needs: [build-windows, build-linux]
+    needs: [build-windows, build-windows-community, build-linux]
     steps:
       - name: Download Windows release assets
         uses: actions/download-artifact@v4

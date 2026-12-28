@@ -1,12 +1,16 @@
 //! FIX9: no browser loader, COM, DComp or WebView2 linked into the game DLL.
 //! Only a lazy, separate executable with piped control messages. The UI thread never waits on it.
 use std::io::{BufRead, BufReader, Write};
-use std::os::windows::process::CommandExt;
+use std::os::windows::{process::CommandExt, fs::OpenOptionsExt};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use crate::win::RECT;
+#[cfg(not(feature="community-build"))]
 static HOST: &[u8] = include_bytes!("isolated_assets/MeritlineToastHost.exe");
+#[cfg(feature="community-build")]
+static HOST: &[u8] = &[];
 // HUB20: IPC geometry uses millionths of the game client, never virtualized desktop pixels.
 const UNIT:i64=1_000_000;
 type Pos = (i32,i32,i32,i32,u8);
@@ -28,6 +32,7 @@ enum Request { Play(u64, String, Pos, Sender<Event>), Place(u64, Pos), Stop(u64)
 pub struct Service { tx:Sender<Request>, ready:Arc<AtomicBool>, alive:Arc<AtomicBool>, next:AtomicU64 }
 impl Service {
     pub fn warm(game:usize)->Option<Self>{
+        if HOST.is_empty(){return None;}
         let (tx,rx)=mpsc::channel();let ready=Arc::new(AtomicBool::new(false));let flag=ready.clone();let alive=Arc::new(AtomicBool::new(true));let running=alive.clone();
         std::thread::Builder::new().name("meritline-warm-host".into()).spawn(move||{run_host(game,rx,flag);running.store(false,Ordering::Release);}).ok()?;
         Some(Self{tx,ready,alive,next:AtomicU64::new(1)})
@@ -36,14 +41,39 @@ impl Service {
     pub fn alive(&self)->bool{self.alive.load(Ordering::Acquire)}
 }
 impl Drop for Service {fn drop(&mut self){let _=self.tx.send(Request::Shutdown);}}
+// Bounded, per-user slots: a crashed game cannot leave an unbounded number
+// of new directories. The game and helper independently hold exclusive locks.
+fn reserve_slot()->std::io::Result<(PathBuf,std::fs::File)>{
+    let root=std::env::var_os("LOCALAPPDATA").filter(|s|!s.is_empty())
+        .map(PathBuf::from).ok_or_else(||std::io::Error::other("LOCALAPPDATA unavailable"))?
+        .join("Meritline").join("ToastHost");
+    std::fs::create_dir_all(&root)?;
+    for i in 0..8{
+        let dir=root.join(format!("slot-{i}"));
+        std::fs::create_dir_all(&dir)?;
+        let lock=|name:&str|std::fs::OpenOptions::new().read(true).write(true).create(true)
+            .truncate(false).share_mode(0).open(dir.join(name));
+        let Ok(lease)=lock("game.lock") else{continue;};
+        // The host may still be winding down after the parent process died.
+        let Ok(host)=lock("host.lock") else{continue;};
+        drop(host);
+        return Ok((dir,lease));
+    }
+    Err(std::io::Error::other("all eight ToastHost slots are busy"))
+}
 fn run_host(game:usize, requests:Receiver<Request>, ready:Arc<AtomicBool>) {
-    let nonce=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let dir=std::env::temp_dir().join(format!("MeritlineToast-{}-{nonce}",std::process::id()));
-    if let Err(e)=std::fs::create_dir(&dir){super::log(&format!("FIX12 host directory failed: {e}"));return;}
-    let exe=dir.join("MeritlineToastHost.exe");
     let result=(|| -> std::io::Result<()> {
-        let mut file=std::fs::OpenOptions::new().write(true).create_new(true).open(&exe)?;
-        file.write_all(HOST)?;drop(file);
+        let (dir,_lease)=reserve_slot()?;
+        let exe=dir.join("MeritlineToastHost.exe");
+        // Reuse exact bytes. Replace only in a reserved, inactive slot, never
+        // execute a partial extraction or use an arbitrary cached executable.
+        if std::fs::read(&exe).ok().as_deref()!=Some(HOST){
+            let staged=dir.join("MeritlineToastHost.new");
+            let mut file=std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&staged)?;
+            file.write_all(HOST)?;file.sync_all()?;drop(file);
+            std::fs::rename(&staged,&exe)?;
+        }
+        super::log("TOAST183 reusable host slot reserved");
         let mut child=Command::new(&exe).arg(std::process::id().to_string()).arg(game.to_string()).arg(dir.join("profile"))
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(0x08000000).spawn()?;
         let mut input=child.stdin.take().expect("piped stdin");let output=child.stdout.take().expect("piped stdout");
@@ -73,10 +103,16 @@ fn run_host(game:usize, requests:Receiver<Request>, ready:Arc<AtomicBool>) {
             }
         }Ok(())})();
         ready.store(false,Ordering::Release);if let Some((_,tx))=active.take(){let _=tx.send(Event::Failed);}
-        let _=writeln!(input,"QUIT");let _=input.flush();let _=child.kill();let _=child.wait();result
+        let _=writeln!(input,"QUIT");let _=input.flush();drop(input);
+        let until=Instant::now()+Duration::from_secs(2);
+        loop{
+            if matches!(child.try_wait(),Ok(Some(_))){break;}
+            if Instant::now()>=until{let _=child.kill();let _=child.wait();break;}
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        result
     })();
     ready.store(false,Ordering::Release);if let Err(e)=result{super::log(&format!("FIX12 host error: {e}"));}
-    for _ in 0..5{if std::fs::remove_dir_all(&dir).is_ok(){break;}std::thread::sleep(Duration::from_millis(250));}
 }
 pub struct Clip {pub style:usize,pub width:i32,pub height:i32,tx:Sender<Request>,rx:Receiver<Event>,id:u64,last:Pos,deadline:Instant,queued:Instant,pub started:bool}
 impl Clip {

@@ -1,6 +1,6 @@
 [package]
 name = "achievements"
-version = "1.8.2"
+version = "1.8.3"
 edition = "2021"
 authors = ["IamDopamine"]
 description = "Meritline achievement overlay for Windows and Linux (PengVIn)"
@@ -14,6 +14,7 @@ panic = "abort"
 
 [features]
 diagnostic-no-input-lock = []
+community-build = []
 
 [dependencies]
 iced-x86 = "=1.21.0"

@@ -5,6 +5,7 @@
 /target/
 /target-*/
 /dist/
+/dist-community/
 /private-assets/
 /src/isolated_assets/
 /.console-*-backup-*/

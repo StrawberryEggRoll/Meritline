@@ -446,7 +446,7 @@ fn ui(rx: Receiver<(u32, u32)>) {
     // Freeze the variant once (including Random) while the isolated renderer warms up.
     let mut pending_console: Option<(usize,bool,String,Instant)> = None;
     let mut web_service: Option<isolated_toast::Service> = None;
-    let mut web_disabled=std::env::var("MERITLINE_NATIVE_ONLY").ok().as_deref()==Some("1");
+    let mut web_disabled=cfg!(feature="community-build")||std::env::var("MERITLINE_NATIVE_ONLY").ok().as_deref()==Some("1");
     let boot_guard=Instant::now()+Duration::from_secs(12);
     let mut focus_since: Option<Instant>=None;
     let mut console_audio: Vec<u16> = Vec::new(); // kept alive until playback is stopped
