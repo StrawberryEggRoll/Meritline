@@ -29,6 +29,8 @@ pub struct ImageCmd {
 #[derive(Clone, Debug)]
 pub struct TextCmd {
     pub text: String,
+    pub face: String,
+    pub weight: u16,
     pub x: f32,
     pub y: f32,
     pub w: f32,
@@ -464,6 +466,8 @@ impl Canvas {
         {
             self.texts.push(TextCmd {
                 text: s,
+                face: font.face.clone(),
+                weight: font.weight,
                 x,
                 y,
                 w,

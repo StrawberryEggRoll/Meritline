@@ -26,6 +26,8 @@ use crate::theme_store::Themes;
 
 #[path="linux_unicode.rs"]
 mod linux_unicode;
+#[path="linux_web_toast.rs"]
+mod linux_web_toast;
 
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
@@ -384,11 +386,24 @@ fn send_audio(cmd: AudioCmd) {
     }
 }
 
+fn play_toast_audio(prefs: &Preferences, variant: Option<&str>) {
+    if prefs.sound && prefs.volume > 0 {
+        if let Some(v) = variant {
+            send_audio(AudioCmd::PlayVariant(v.to_owned(), prefs.volume));
+        } else {
+            send_audio(AudioCmd::PlayChime(prefs.volume));
+        }
+    }
+}
+
 struct ActiveToast {
     id: usize,
     preview: bool,
     started: Instant,
     hold: f32,
+    variant: Option<String>,
+    web_pending: bool,
+    web_active: bool,
 }
 
 struct AppState {
@@ -435,6 +450,7 @@ struct AppState {
     pad_capture: Option<(Instant, PadCapture)>,
     queue: VecDeque<(usize, bool)>,
     toast: Option<ActiveToast>,
+    web_toast: Option<linux_web_toast::WebToast>,
     last_locale: Instant,
     last_theme_poll: Instant,
     last_stats: Instant,
@@ -508,6 +524,7 @@ impl AppState {
             pad_capture: None,
             queue: VecDeque::new(),
             toast: None,
+            web_toast: None,
             last_locale: Instant::now() - Duration::from_secs(5),
             last_theme_poll: Instant::now(),
             last_stats: Instant::now(),
@@ -688,30 +705,64 @@ impl AppState {
             }
         }
 
-        // Advance active toast or dequeue next
-        if let Some(t) = &self.toast {
+        // Web frames arrive asynchronously. Delay the existing audio until the
+        // first visible frame (or the native fallback), never play it twice.
+        if !focused {
+            self.toast = None;
+        }
+        if self.toast.is_none() {
+            if let Some(web) = &self.web_toast { web.stop(); }
+        }
+        let web_finished = self.web_toast.as_ref().is_none_or(|w| w.finished());
+        let web_ready = self.web_toast.as_ref().is_some_and(|w| w.ready());
+        if let Some(t) = &mut self.toast {
             let elapsed = t.started.elapsed().as_secs_f32();
-            if !focused || elapsed >= TOAST_IN + t.hold + TOAST_OUT {
+            if t.web_pending {
+                if web_ready && !web_finished {
+                    t.web_pending = false;
+                    t.web_active = true;
+                    t.started = Instant::now();
+                    log("WEB183 styled notification active");
+                    play_toast_audio(&self.prefs, t.variant.as_deref());
+                } else if web_finished || elapsed >= 7.0 {
+                    if let Some(web) = &self.web_toast { web.stop(); }
+                    t.web_pending = false;
+                    t.started = Instant::now();
+                    log("WEB183 native fallback: no browser frame");
+                    play_toast_audio(&self.prefs, t.variant.as_deref());
+                }
+            } else if t.web_active {
+                if web_finished || elapsed >= 25.0 || (!web_ready && elapsed > 1.5) {
+                    if let Some(web) = &self.web_toast { web.stop(); }
+                    self.toast = None;
+                }
+            } else if elapsed >= TOAST_IN + t.hold + TOAST_OUT {
                 self.toast = None;
             }
+        }
+        if web_finished {
+            // Join only an already completed worker during the game tick.
+            if let Some(mut web) = self.web_toast.take() { web.join(); }
         }
         if self.toast.is_none() && focused {
             if let Some((id, preview)) = self.queue.pop_front() {
                 let variant = runtime_common::toast_variant_for(id, preview, &self.prefs)
                     .map(str::to_owned);
                 let hold = self.prefs.notification_seconds();
-                if self.prefs.sound && self.prefs.volume > 0 {
-                    if let Some(ref v) = variant {
-                        send_audio(AudioCmd::PlayVariant(v.clone(), self.prefs.volume));
-                    } else {
-                        send_audio(AudioCmd::PlayChime(self.prefs.volume));
+                let mut web_pending = false;
+                if self.web_toast.is_none() {
+                    if let Some(v) = variant.as_deref() {
+                        self.web_toast = linux_web_toast::WebToast::launch(
+                            v, id, preview, hold, self.prefs.notification_corner());
+                        web_pending = self.web_toast.is_some();
                     }
                 }
+                if !web_pending {
+                    play_toast_audio(&self.prefs, variant.as_deref());
+                }
                 self.toast = Some(ActiveToast {
-                    id,
-                    preview,
-                    started: Instant::now(),
-                    hold,
+                    id, preview, started: Instant::now(), hold, variant,
+                    web_pending, web_active: false,
                 });
             }
         }
@@ -735,6 +786,7 @@ impl AppState {
             if before.notifications && !self.prefs.notifications {
                 self.queue.clear();
                 self.toast = None;
+                if let Some(web) = &self.web_toast { web.stop(); }
                 send_audio(AudioCmd::Stop);
             } else if !self.prefs.sound || self.prefs.volume == 0 {
                 send_audio(AudioCmd::Stop);
@@ -1682,13 +1734,10 @@ fn blit_canvas(
             new_id
         }
     };
+    // One typography backend per canvas, including all ASCII and accents.
     let mut rgba = canvas.to_rgba();
-    // Rasterize non-atlas text before upload. ASCII keeps the original native
-    // HUD path; raster failures are handled by the original text path too.
-    let rasterized: Vec<bool> = canvas.texts.iter().map(|cmd|
-        linux_unicode::requires_unicode(&sanitize_hud_text(&cmd.text))
-        && linux_unicode::paint(cmd,&mut rgba,w,h)
-    ).collect();
+    let rasterized = canvas.texts.iter().all(|cmd| linux_unicode::paint(cmd,&mut rgba,w,h));
+    if !rasterized { rgba = canvas.to_rgba(); }
     let stride = (w as u32) * 4;
     let ok = unsafe { (ov.canvas_update)(ov.ctx, id, rgba.as_ptr(), rgba.len(), stride) };
     if ok != 0 {
@@ -1728,7 +1777,7 @@ fn blit_canvas(
             tint,
         );
     }
-    for (cmd,rasterized) in canvas.texts.iter().zip(rasterized) {
+    for cmd in &canvas.texts {
         if rasterized && ok!=0 {continue;}
         let align = if cmd.fmt & draw::DT_CENTER != 0 {
             1
@@ -1863,6 +1912,13 @@ fn render_shared_overlay(g: &mut AppState, ov: &Overlay) {
     }
 
     if let Some(ref t) = g.toast {
+        if t.web_pending { return; }
+        if t.web_active {
+            if let Some(web) = &g.web_toast {
+                let _ = web.draw(ov, &mut g.toast_canvas, g.prefs.notification_corner());
+            }
+            return;
+        }
         let elapsed = t.started.elapsed().as_secs_f32();
         let total = TOAST_IN + t.hold + TOAST_OUT;
         if elapsed < total {
@@ -2056,6 +2112,7 @@ unsafe extern "C" fn on_shutdown_cb(_user: usize) {
     send_audio(AudioCmd::Stop);
     if let Some(app) = APP.get() {
         if let Ok(mut g) = app.lock() {
+            if let Some(mut web) = g.web_toast.take() { web.join(); }
             if g.save_pending {
                 g.save_progress_now();
             }

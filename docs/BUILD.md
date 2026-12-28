@@ -33,7 +33,9 @@ The helper is cached under `%LOCALAPPDATA%\Meritline\ToastHost\slot-0` through `
 
 ## Linux x86_64 (PengVIn ABI v1.6)
 
-No private Windows renderer inputs or WebView2 SDK are needed. Install Rust stable and a native C toolchain/linker. For non-ASCII text outside the PengVIn HUD atlas, the plugin optionally uses the system Pango/Cairo runtime and installed fonts (Debian/Ubuntu example: `sudo apt install libpangocairo-1.0-0 fonts-dejavu-core fonts-noto-cjk`). Other distributions use their equivalent packages. If the library is unavailable, the existing HUD text path remains available; missing fonts may still affect some languages.
+### Community / native build
+
+No private renderer inputs or WebView2 SDK are needed for this build. Install Rust stable and a native C toolchain/linker. The plugin uses Pango/Cairo for consistent text rendering across ASCII and Unicode, honoring theme font families and weights when installed. Debian/Ubuntu: `sudo apt install libpangocairo-1.0-0 fonts-dejavu-core fonts-noto-cjk fonts-liberation`. Other distributions use equivalent packages. If Pango is unavailable, it falls back to the original HUD font. Missing glyph fonts may still affect some languages.
 
 ```sh
 rustup target add x86_64-unknown-linux-gnu
@@ -44,3 +46,37 @@ sha256sum target/x86_64-unknown-linux-gnu/release/libachievements.so
 ```
 
 Copy the resulting `libachievements.so` into the PengVIn ASI directory (`config.toml`: `[dev] asi = "/path/to/asi"`).
+
+
+### Experimental Full Linux build (authorized renderer inputs)
+
+The Full build embeds the same authorized renderer HTML inputs as Windows.
+Place those two files under `private-assets/web/`, then build:
+
+```sh
+cargo build --locked --release --target x86_64-unknown-linux-gnu --lib --features linux-web-toasts
+```
+
+The release workflow retrieves the HTML via the existing repository secrets.
+Neither a GitHub token nor a copy of the source HTML is required on the client.
+The compiled library includes the HTML bytes, so they are recoverable from it;
+only distribute the Full build to recipients authorized to receive these resources.
+
+On Debian/Ubuntu, install the optional runtime for styled notifications:
+
+```sh
+sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1
+```
+
+The isolated browser draws offscreen and sends RGBA frames into the PengVIn
+canvas; the game's existing audio path remains responsible for sounds. This
+experimental renderer needs a working graphical session and system
+`/usr/bin/python3`. It falls back to the native notification when startup or
+the first frame fails. The first preview can take several seconds. No WebView2
+or separate Meritline executable is installed. Wayland/Xwayland and real-game
+behavior still require validation on target systems.
+
+The workflow publishes separate `linux-community-test` and
+`linux-release-assets` artifacts. Only the latter has the optional renderer
+feature. The CI smoke checks exercise the frame protocol using synthetic and
+authorized HTML, but do not replace in-game validation.

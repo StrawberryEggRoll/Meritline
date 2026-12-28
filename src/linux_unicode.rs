@@ -1,6 +1,6 @@
-//! The PengVIn HUD atlas does not cover all translated text. Rasterize only
-//! non-atlas strings via the system Pango/Cairo stack (no new Cargo dependency).
-//! Keep the existing ASCII path, and fail open if the optional libraries are absent.
+//! Use one Pango/Cairo text backend for every string in a software canvas.
+//! Preserve requested theme families and weights; fail open as a whole canvas
+//! if optional libraries are missing, avoiding a mixed ASCII/Unicode font.
 use crate::{draw::{self, TextCmd}, theme::Color};
 use std::{cell::RefCell, collections::VecDeque, ffi::{c_char,c_void}, rc::Rc};
 type Ptr=*mut c_void;
@@ -25,6 +25,8 @@ struct Api {
     desc:unsafe extern "C" fn(*const c_char)->Ptr,
     desc_free:unsafe extern "C" fn(Ptr),
     desc_size:unsafe extern "C" fn(Ptr,f64),
+    desc_family:unsafe extern "C" fn(Ptr,*const c_char),
+    desc_weight:unsafe extern "C" fn(Ptr,i32),
     set_desc:unsafe extern "C" fn(Ptr,Ptr),
     text:unsafe extern "C" fn(Ptr,*const c_char,i32),
     width:unsafe extern "C" fn(Ptr,i32),
@@ -60,6 +62,8 @@ impl Api {
                 desc:sym!("pango_font_description_from_string",unsafe extern "C" fn(*const c_char)->Ptr),
                 desc_free:sym!("pango_font_description_free",unsafe extern "C" fn(Ptr)),
                 desc_size:sym!("pango_font_description_set_absolute_size",unsafe extern "C" fn(Ptr,f64)),
+                desc_family:sym!("pango_font_description_set_family",unsafe extern "C" fn(Ptr,*const c_char)),
+                desc_weight:sym!("pango_font_description_set_weight",unsafe extern "C" fn(Ptr,i32)),
                 set_desc:sym!("pango_layout_set_font_description",unsafe extern "C" fn(Ptr,Ptr)),
                 text:sym!("pango_layout_set_text",unsafe extern "C" fn(Ptr,*const c_char,i32)),
                 width:sym!("pango_layout_set_width",unsafe extern "C" fn(Ptr,i32)),
@@ -88,6 +92,9 @@ impl Api {
             let layout=Owned((self.layout)(cr.0),self.unref);
             let desc=Owned((self.desc)(c"Sans".as_ptr()),self.desc_free);
             if layout.0.is_null()||desc.0.is_null(){return None;}
+            let family=std::ffi::CString::new(format!("{}, Noto Sans, Open Sans, Liberation Sans, DejaVu Sans, Sans",key.face)).ok()?;
+            (self.desc_family)(desc.0,family.as_ptr());
+            (self.desc_weight)(desc.0,i32::from(key.weight.clamp(100,1000)));
             (self.text)(layout.0,key.text.as_ptr().cast(),key.text.len() as i32);
             let wrapped=key.fmt&draw::DT_WORDBREAK!=0;
             let align=if key.fmt&draw::DT_CENTER!=0{1}else if key.fmt&draw::DT_RIGHT!=0{2}else{0};
@@ -109,7 +116,7 @@ impl Api {
                 WARN.call_once(||super::log("LANG183 missing system font glyphs; install appropriate Noto fonts"));
             }
             let x=if wrapped{0.}else{match align{1=>(w-tw).max(0) as f64/2.,2=>(w-tw).max(0) as f64,_=>0.}};
-            let y=(h-th).max(0) as f64/2.;
+            let y=if key.fmt&draw::DT_VCENTER!=0{(h-th).max(0) as f64/2.}else{0.};
             (self.source)(cr.0,1.,1.,1.,1.);
             (self.move_to)(cr.0,x,y);
             (self.show)(cr.0,layout.0);
@@ -120,13 +127,13 @@ impl Api {
     }
 }
 #[derive(Clone,PartialEq,Eq)]
-struct Key{text:String,w:i32,h:i32,size:u32,fmt:u32}
+struct Key{text:String,face:String,weight:u16,w:i32,h:i32,size:u32,fmt:u32}
 struct Mask{stride:usize,bytes:Vec<u8>}
 struct Cache{api:Option<Api>,recent:VecDeque<(Key,Option<Rc<Mask>>)>,bytes:usize}
 thread_local!{
     static CACHE:RefCell<Cache>=RefCell::new({
         let api=Api::load();
-        super::log(if api.is_some(){"LANG183 Unicode raster backend active (Pango/Cairo)"}else{"LANG183 optional Pango/Cairo unavailable; using HUD font"});
+        super::log(if api.is_some(){"FONT183 unified text raster backend active (Pango/Cairo)"}else{"LANG183 optional Pango/Cairo unavailable; using HUD font"});
         Cache{api,recent:VecDeque::new(),bytes:0}
     });
 }
@@ -148,6 +155,7 @@ fn mask(key:Key)->Option<Rc<Mask>>{
         result
     })
 }
+#[cfg(test)]
 pub fn requires_unicode(text:&str)->bool{
     text.chars().any(|c|!c.is_ascii()&&!matches!(c,'°'|'µ'|'·'|'×'|'–'))
 }
@@ -166,8 +174,9 @@ pub fn paint(cmd:&TextCmd,rgba:&mut [u8],cw:i32,ch:i32)->bool{
     if !cmd.x.is_finite()||!cmd.y.is_finite()||!cmd.w.is_finite()||!cmd.h.is_finite()||!cmd.size.is_finite(){return false;}
     let (x,y)=(cmd.x.round() as i32,cmd.y.round() as i32);
     let (w,h)=(cmd.w.floor() as i32,cmd.h.floor() as i32);
-    if w<=0||h<=0||w>2048||h>2048||cw<=0||ch<=0{return false;}
-    let key=Key{text:cmd.text.clone(),w,h,size:cmd.size.to_bits(),fmt:cmd.fmt};
+    if cmd.text.trim().is_empty()||cmd.color.a==0||w<=0||h<=0||x>=cw||y>=ch||x.saturating_add(w)<=0||y.saturating_add(h)<=0{return true;}
+    if w>2048||h>2048||cw<=0||ch<=0{return false;}
+    let key=Key{text:cmd.text.clone(),face:cmd.face.clone(),weight:cmd.weight,w,h,size:cmd.size.to_bits(),fmt:cmd.fmt};
     let Some(mask)=mask(key)else{return false;};
     for dy in 0..h{
         let py=y.saturating_add(dy);if py<0||py>=ch{continue;}
@@ -186,7 +195,7 @@ mod tests{
     #[test]fn straight_alpha(){let mut p=[0,0,0,0];blend(&mut p,Color{r:255,g:40,b:20,a:255},128);assert_eq!(p,[255,40,20,128]);blend(&mut p,Color{r:0,g:0,b:255,a:255},255);assert_eq!(p,[0,0,255,255]);}
     #[test]fn system_raster_when_available(){
         let Some(api)=Api::load()else{assert!(std::env::var_os("MERITLINE_REQUIRE_UNICODE_TEST").is_none(),"Pango/Cairo required by CI");return;};
-        let key=Key{text:"Configurações · Paraíso · É".into(),w:480,h:48,size:24f32.to_bits(),fmt:0};
+        let key=Key{text:"Configurações · Paraíso · É".into(),face:"Sans".into(),weight:400,w:480,h:48,size:24f32.to_bits(),fmt:0};
         let m=api.raster(&key).expect("Pango text raster");assert!(m.bytes.iter().any(|&v|v!=0));
         let plain=Key{text:"Configuracoes · Paraiso · E".into(),..key};
         let n=api.raster(&plain).unwrap();assert_ne!(m.bytes,n.bytes);
