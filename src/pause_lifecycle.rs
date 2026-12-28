@@ -821,7 +821,7 @@ include!("mar/resolver.rs");
 unsafe fn install_text_hook(base:usize)->bool{
     #[cfg(windows)]
     {
-        if read::<12>(base+0x375D280)!=Some(TEXT){return false;}
+        // r48a_install has checked what is there: the original bytes or a plugin's jump.
         let target=(base+0x375D280) as *mut c_void;
         let status=MH_Initialize(); if status!=0 && status!=1{return false;}
         let mut original=std::ptr::null_mut();

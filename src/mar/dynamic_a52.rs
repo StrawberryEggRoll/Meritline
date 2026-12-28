@@ -7,7 +7,7 @@ fn mar602_call_rel32(ip:usize,b:[u8;5])->Option<usize>{
     if b[0]!=0xe8{return None;}
     ip.checked_add(5)?.checked_add_signed(i32::from_le_bytes(b[1..5].try_into().ok()?) as isize)
 }
-unsafe fn mar52_chain(start:usize)->Option<Vec<usize>>{
+pub(super) unsafe fn mar52_chain(start:usize)->Option<Vec<usize>>{
     let mut chain=vec![start];
     for _ in 0..8 {
         let p=*chain.last()?;

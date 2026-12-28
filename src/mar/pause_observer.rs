@@ -15,7 +15,7 @@ fn classify(s: &str) -> Option<(usize, State, &'static str)> {
     else if s.starts_with("PAUSE06 R47F PASS installed=4/4 ") { Some((1, Available, "four lifecycle hooks installed")) }
     else if s.starts_with("PAUSE06 FAIL slot=") || s.starts_with("PAUSE06 SKIP exact layout not found") || s.starts_with("PAUSE06 SKIP ambiguous layout") || s.starts_with("PAUSE06 SKIP layout changed") || s.starts_with("PAUSE06 SKIP DLL pin failed") { Some((1, Blocked, "lifecycle installation rejected")) }
     else if s.starts_with("PAUSE06 R47F deferred cooperative resolver") { Some((2, Pending, "awaiting UI resolver verification")) }
-    else if s.starts_with("PAUSE06 R48A DIRECT PASS") || s.starts_with("PAUSE06 R47F COOPERATIVE PASS ") { Some((2, Available, "resolver route reported verified")) }
+    else if s.starts_with("PAUSE06 R48A DIRECT PASS") || s.starts_with("PAUSE06 R48A CHAIN PASS") || s.starts_with("PAUSE06 R47F COOPERATIVE PASS ") { Some((2, Available, "resolver route reported verified")) }
     else if s.starts_with("PAUSE06 ENTRY SKIP: R48A verified resolver unavailable") { Some((2, Blocked, "resolver verification rejected")) }
     else if s.starts_with("PAUSE06 ENTRY INSERTED ") { Some((3, Available, "native entry inserted")) }
     else if s.starts_with("PAUSE06 ENTRY SKIP:") { Some((3, Blocked, "entry insertion rejected")) }
