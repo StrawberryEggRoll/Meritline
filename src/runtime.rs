@@ -338,31 +338,46 @@ impl Pad {
             Pad { get: (!f.is_null()).then(|| std::mem::transmute::<*mut c_void, GetPadState>(f)), guide_available }
         }
     }
-    fn connected(&self)->bool {self.get.is_some_and(|get| (0..4).any(|i|unsafe{get(i,&mut XINPUT_STATE::default())}==0))}
-    /// The left stick pushed the furthest among the controllers, in -1..1, up and right positive.
-    fn left_stick(&self) -> (f32,f32) {
-        let mut best = crate::sony_input::stick().unwrap_or((0.0,0.0));
-        let Some(get) = self.get else { return best; };
-        for i in 0..4 {
-            let mut state = XINPUT_STATE::default();
-            if unsafe { get(i, &mut state) } == 0 {
-                let (x,y) = (state.lx as f32/32767.0, state.ly as f32/32767.0);
-                if x.abs().max(y.abs()) > best.0.abs().max(best.1.abs()) { best = (x,y); }
-            }
-        }
-        best
-    }
-    fn buttons(&self) -> [u16;5] {
-        let mut all = [0;5];
-        all[4] = crate::sony_input::latest().unwrap_or(0);
+    /// The state of each XInput slot that has a controller.
+    fn slots(&self) -> [Option<XINPUT_STATE>;4] {
+        let mut all = [None;4];
         let Some(get) = self.get else { return all; };
-        for i in 0..4 {
+        for (i, slot) in all.iter_mut().enumerate() {
             let mut state = XINPUT_STATE::default();
-            if unsafe { get(i, &mut state) } == 0 {
-                all[i as usize] = if self.guide_available { state.buttons } else { state.buttons & !PAD_GUIDE };
-            }
+            if unsafe { get(i as u32, &mut state) } == 0 { *slot = Some(state); }
         }
         all
+    }
+    /// Controllers that only the host's SDL3 can see, such as a Steam Controller.
+    fn sdl(slots: &[Option<XINPUT_STATE>;4]) -> Option<crate::sdl_input::State> {
+        crate::sdl_input::read(slots.map(|s| s.is_some()), crate::sony_input::latest().is_some())
+    }
+    /// Whether any controller other than a Sony HID one is there.
+    fn connected(&self)->bool {let slots=self.slots();slots.iter().any(|s|s.is_some())||Self::sdl(&slots).is_some()}
+    fn has_guide(&self)->bool {self.guide_available||Self::sdl(&self.slots()).is_some()}
+    /// The left stick pushed the furthest among the controllers, in -1..1, up and right positive.
+    fn left_stick(&self) -> (f32,f32) {
+        let slots = self.slots();
+        let xinput = slots.iter().flatten().map(|s| (s.lx as f32/32767.0, s.ly as f32/32767.0));
+        crate::sony_input::stick().into_iter().chain(xinput).chain(Self::sdl(&slots).map(|s| s.stick))
+            .fold((0.0,0.0), |best: (f32,f32), (x,y)| if x.abs().max(y.abs()) > best.0.abs().max(best.1.abs()) { (x,y) } else { best })
+    }
+    /// The four XInput slots, the Sony HID controller, then the SDL3 ones.
+    fn buttons(&self) -> [u16;6] {
+        let mut all = [0;6];
+        let slots = self.slots();
+        for (out, state) in all.iter_mut().zip(&slots) {
+            *out = state.map_or(0, |s| if self.guide_available { s.buttons } else { s.buttons & !PAD_GUIDE });
+        }
+        all[4] = crate::sony_input::latest().unwrap_or(0);
+        all[5] = Self::sdl(&slots).map_or(0, |s| s.buttons);
+        all
+    }
+    /// Whether each analog trigger is held, or None without a controller that has them.
+    fn triggers(&self) -> Option<[bool;2]> {
+        let slots = self.slots();
+        slots.iter().flatten().map(|s| [s.lt >= 40, s.rt >= 40]).chain(Self::sdl(&slots).map(|s| s.triggers))
+            .reduce(|a, b| [a[0] || b[0], a[1] || b[1]])
     }
 }
 
@@ -499,7 +514,7 @@ fn ui(rx: Receiver<(u32, u32)>) {
     let mut sony_press=Instant::now()-Duration::from_secs(2);
     let mut last_home=Instant::now()-Duration::from_secs(2);
     let mut home_held=false;
-    let mut prev_pad = [0u16;5];
+    let mut prev_pad = [0u16;6];
     let mut stick_nav = stick_nav::StickNav::new();
     let mut last_locale = Instant::now() - Duration::from_secs(5);
     let mut lang01_last = crate::locale::active();
@@ -610,10 +625,10 @@ fn ui(rx: Receiver<(u32, u32)>) {
             native_resume_wait=false;
         }
         let sony=crate::sony_input::latest().is_some();
-        let guide_available = pad.guide_available || sony;
+        let guide_available = sony || pad.has_guide();
         // Physical Sony wins if a mapped XInput controller reports the same press.
         let sony_edge=sony && b[4]&!prev_pad[4]!=0;
-        let xbox_edge=(0..4).any(|i|b[i]&!prev_pad[i]!=0);
+        let xbox_edge=[0,1,2,3,5].iter().any(|&i|b[i]&!prev_pad[i]!=0);
         let old_device=crate::settings::device();
         let mut device=old_device;
         if focused && sony_edge {device=2;sony_press=Instant::now();} else if focused && xbox_edge && (!sony||sony_press.elapsed()>Duration::from_millis(300)) {device=1;}
@@ -638,7 +653,7 @@ fn ui(rx: Receiver<(u32, u32)>) {
         let home_edge=focused && any_home && !home_held && last_home.elapsed()>=Duration::from_millis(350);
         home_held=any_home;
         let controller_pressed=if pad_binding==PAD_GUIDE{home_edge}else{pad_down(pad_binding)};
-        if controller_pressed && pad_binding==PAD_GUIDE {last_home=Instant::now();log(if b[4]&PAD_GUIDE!=0{"FIX13 controller: PS/Guide edge (Sony HID)"}else{"FIX13 controller: PS/Guide edge (XInput/virtual pad)"});}
+        if controller_pressed && pad_binding==PAD_GUIDE {last_home=Instant::now();log(if b[4]&PAD_GUIDE!=0{"FIX13 controller: PS/Guide edge (Sony HID)"}else if b[5]&PAD_GUIDE!=0{"controller: Guide edge (SDL3)"}else{"FIX13 controller: PS/Guide edge (XInput/virtual pad)"});}
         let mods=(if ctrl{cfg::CTRL}else{0})|(if shift{cfg::SHIFT}else{0})|(if alt{cfg::ALT}else{0});
         let shortcut_held=cfg::shortcut_held(prefs.shortcut,mods,win,key);
         let keyboard_pressed=focused&&shortcut_held&&!prev_shortcut;
@@ -772,13 +787,7 @@ fn ui(rx: Receiver<(u32, u32)>) {
             let before_achievement=hub.pause_selected_achievement(&progress,ps);
             hub.keyboard_style(&prefs);
             // HUB12: analog triggers are separate from digital XInput button masks.
-            let hub_triggers=if hub.editing&&focused {
-                pad.get.and_then(|get|{
-                    let mut sampled=false;let mut held=[false;2];
-                    for i in 0..4u32{let mut state=XINPUT_STATE::default();if unsafe{get(i,&mut state)}==0{sampled=true;held[0]|=state.lt>=40;held[1]|=state.rt>=40;}}
-                    if sampled{Some(held)}else{None}
-                })
-            }else{None};
+            let hub_triggers=if hub.editing&&focused {pad.triggers()}else{None};
             if hub.trigger_sample(hub_triggers){list_dirty=true;}
             let can_type=input_lock::installed();
             let search_edge=hub.search_edge(focused&&key(0x72));

@@ -21,6 +21,9 @@ pub mod prompts;
 #[cfg(windows)]
 mod sony_input;
 
+#[cfg(windows)]
+mod sdl_input;
+
 
 #[cfg(windows)]
 mod pad_reports;
