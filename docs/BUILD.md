@@ -68,6 +68,19 @@ On Debian/Ubuntu, install the optional runtime for styled notifications:
 sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1
 ```
 
+On Arch Linux (or an Arch-based distribution), the equivalent packages are
+`gtk3`, `webkit2gtk-4.1`, `python-gobject` and `python-cairo`.
+Check the distribution's package names before installing. Use the following
+runtime check on any distribution:
+
+```sh
+/usr/bin/python3 -c "import gi; gi.require_version('Gtk','3.0'); gi.require_version('WebKit2','4.1'); gi.require_foreign('cairo'); from gi.repository import Gtk, WebKit2; print('WebKitGTK OK')"
+```
+
+If styled notifications fail, check `achievements.log` for `WEB183`:
+missing runtime libraries, no GTK display and no usable renderer frame
+are distinguished in the helper exit diagnostics.
+
 The isolated browser draws offscreen and sends RGBA frames into the PengVIn
 canvas; the game's existing audio path remains responsible for sounds. This
 experimental renderer needs a working graphical session and system

@@ -183,12 +183,25 @@ fn run(header: String, html: &'static str, w: u32, h: u32,
     let reader=reader.unwrap();
     let until=Instant::now()+Duration::from_secs(32);
     let result=loop {
-        if cancel.load(Ordering::Acquire) || Instant::now()>=until || reader.is_finished() {
-            let _=child.kill();break child.wait().map(|_|());
-        }
+        // Read the exit status before treating EOF as cancellation. The helper
+        // can close stdout just before its exit code becomes available.
         match child.try_wait() {
-            Ok(Some(status)) => break if status.success(){Ok(())}else{Err(std::io::Error::other("WebKit helper exited"))},
-            Ok(None) => thread::sleep(Duration::from_millis(20)),
+            Ok(Some(status)) => break if status.success(){Ok(())}else{
+                Err(std::io::Error::other(match status.code(){
+                    Some(10)=>"GTK/WebKit2 4.1/PyGObject/Cairo runtime unavailable",
+                    Some(11)=>"no compatible GTK display",
+                    Some(12)=>"renderer input/document invalid",
+                    Some(13)=>"WebKit initialization failed",
+                    Some(14)=>"renderer produced no usable frame",
+                    _=>"WebKit helper exited",
+                }))
+            },
+            Ok(None) => {
+                if cancel.load(Ordering::Acquire)||Instant::now()>=until{
+                    let _=child.kill();break child.wait().map(|_|());
+                }
+                thread::sleep(Duration::from_millis(20));
+            },
             Err(e) => {let _=child.kill();let _=child.wait();break Err(e);}
         }
     };

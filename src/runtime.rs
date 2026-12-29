@@ -462,6 +462,11 @@ fn ui(rx: Receiver<(u32, u32)>) {
     let mut pending_console: Option<(usize,bool,String,Instant)> = None;
     let mut web_service: Option<isolated_toast::Service> = None;
     let mut web_disabled=cfg!(feature="community-build")||std::env::var("MERITLINE_NATIVE_ONLY").ok().as_deref()==Some("1");
+    // A failed host must not permanently disable console visuals after one
+    // transient error. Retry at most twice, with a cooldown, without replaying
+    // failed achievements or switching to a different visual style.
+    let mut web_failures=0u8;
+    let mut web_retry=Instant::now();
     let boot_guard=Instant::now()+Duration::from_secs(12);
     let mut focus_since: Option<Instant>=None;
     let mut console_audio: Vec<u16> = Vec::new(); // kept alive until playback is stopped
@@ -601,13 +606,19 @@ fn ui(rx: Receiver<(u32, u32)>) {
         if !focused||rect.is_none()||list_open{pause_lifecycle::discard_hub_request();}
         input_lock::native_context(game,!game.is_null()&&!list_open&&release_deadline.is_none(),list_open&&native_pause_origin);
         if focused && rect.is_some(){if focus_since.is_none(){focus_since=Some(Instant::now());}}else{focus_since=None;}
-        if web_service.as_ref().map(|s| !s.alive()).unwrap_or(false) {
-            log("FIX13 host stopped; console visuals unavailable until next game launch");
-            web_service=None;web_disabled=true;
+        if web_clip.is_none()&&web_service.as_ref().is_some_and(|s|!s.alive()) {
+            web_service=None;
+            web_failures+=1;web_disabled=web_failures>=3;
+            web_retry=Instant::now()+Duration::from_secs(5);
+            log(&format!("TEST04B ToastHost stopped; failures={web_failures}/3 disabled={web_disabled}"));
         }
-        if !web_disabled && web_service.is_none() && Instant::now()>=boot_guard && focus_since.map(|t|t.elapsed()>=Duration::from_secs(3)).unwrap_or(false) {
+        if !web_disabled && web_service.is_none() && Instant::now()>=boot_guard && Instant::now()>=web_retry && focus_since.map(|t|t.elapsed()>=Duration::from_secs(3)).unwrap_or(false) {
             web_service=isolated_toast::Service::warm(game as usize);
-            if web_service.is_none(){web_disabled=true;}
+            if web_service.is_none(){
+                web_failures+=1;web_disabled=web_failures>=3;
+                web_retry=Instant::now()+Duration::from_secs(5);
+                log(&format!("TEST04B ToastHost spawn failed; failures={web_failures}/3 disabled={web_disabled}"));
+            }
         }
         let rect_key = rect.map(|r| (r.left,r.top,r.right,r.bottom));
         if rect_key != last_list_rect { list_dirty = true; last_list_rect = rect_key; }
@@ -1116,7 +1127,10 @@ fn ui(rx: Receiver<(u32, u32)>) {
             }
             Some(isolated_toast::Event::Failed)=>{
                 log("FIX13 original HTML failed; notification skipped, progress preserved; no visual fallback");
-                web_clip=None;web_service=None;web_disabled=true;
+                web_clip=None;web_service=None;
+                web_failures+=1;web_disabled=web_failures>=3;
+                web_retry=Instant::now()+Duration::from_secs(5);
+                log(&format!("TEST04B ToastHost playback failed; failures={web_failures}/3 disabled={web_disabled}"));
                 unsafe{PlaySoundW(std::ptr::null(),std::ptr::null_mut(),0);}
             }
             Some(isolated_toast::Event::Done)|Some(isolated_toast::Event::Cancelled)=>{

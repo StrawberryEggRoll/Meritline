@@ -194,4 +194,13 @@ if __name__ == "__main__":
     except Exception as exc:
         # Static phase + exception class only; do not expose private renderer content.
         print(f"WEB183 helper failure {STAGE}: {type(exc).__name__}", file=sys.stderr)
-        sys.exit(2)
+        # Stable exit codes for the Rust parent; no raw stderr or HTML is logged.
+        sys.exit({
+            "load-gtk": 10,
+            "initialize-display": 11,
+            "parse-input": 12,
+            "prepare-document": 12,
+            "create-webkit": 13,
+            "load-renderer": 14,
+            "renderer-finished": 14,
+        }.get(STAGE, 2))

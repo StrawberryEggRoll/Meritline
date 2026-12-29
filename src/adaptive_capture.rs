@@ -134,7 +134,29 @@ pub(super) unsafe fn run(){
                 }
             }
         }
-        if started.elapsed()>Duration::from_secs(120){log("CAPTURE02 unavailable: no unique verified capture pair; hooks off");return;}
+        if started.elapsed()>Duration::from_secs(120){
+            if mods.iter().any(|m|m.name.eq_ignore_ascii_case("darner.exe")){
+                // Diagnostics only: never authorize a new capture route here.
+                let mut headers=0usize;let mut imports=0usize;let mut named=0usize;
+                for m in mods.iter().filter(|m|m.size>=MIN_TITLE_SIZE){
+                    if verified_header(m){headers+=1;}
+                    if let Some(pe)=Pe::open(m.base,m.size){
+                        if let Some(slots)=pe.import_slots_for(http_import){
+                            imports+=1;
+                            if matches!(named_slots(&slots),Ok(Some(_))){named+=1;}
+                        }
+                    }
+                }
+                let owners=mods.iter().filter(|m|{
+                    // Query only named HTTP client modules, not arbitrary images.
+                    if !http_import(&m.name.to_ascii_lowercase()){return false;}
+                    let (a,b)=exported(m);
+                    a!=0&&b!=0&&a!=b&&contains(m,a)&&contains(m,b)&&executable(a)&&executable(b)
+                }).count();
+                log(&format!("TEST04B Darner capture diagnostic: verified_headers={headers} valid_import_tables={imports} named_pairs={named} verified_named_http_owners={owners}"));
+            }
+            log("CAPTURE02 unavailable: no unique verified capture pair; hooks off");return;
+        }
         std::thread::sleep(Duration::from_millis(250));
     }
 }
