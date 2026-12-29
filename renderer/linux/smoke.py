@@ -4,6 +4,8 @@ import argparse
 import json
 import pathlib
 import struct
+import re
+import tempfile
 import subprocess
 import sys
 
@@ -22,8 +24,9 @@ def test(style, grade, w, h, html, fixture):
         "description": "Renderer test", "score": 10, "duration": 3,
         "language": "pt-BR", "corner": "top-right", "requestId": "1"}}
     packet = json.dumps(header).encode() + b"\n" + html
+    diagnostics = tempfile.TemporaryFile()
     proc = subprocess.Popen(["/usr/bin/python3", "-I", "-u", str(ROOT / "toast_host.py")],
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=diagnostics)
     # Send payload before frame output starts; monitor process via timeout in CI.
     proc.stdin.write(packet)
     proc.stdin.close()
@@ -41,12 +44,19 @@ def test(style, grade, w, h, html, fixture):
             alpha = raw[3::4]
             if any(alpha) and (not fixture or 0 in alpha and 255 in alpha):
                 count += 1
-        if proc.wait(timeout=5) != 0 or count < 2:
-            raise RuntimeError("no animated visible frames")
+        status = proc.wait(timeout=5)
+        if status != 0 or count < 2:
+            diagnostics.seek(0)
+            # Only disclose classified helper status, not arbitrary WebKit stderr.
+            message = diagnostics.read(65536).decode("utf-8", "replace")
+            match = re.search(r"WEB183 helper failure ([a-z-]+): ([A-Za-z]+)", message)
+            detail = f"{match.group(1)}:{match.group(2)}" if match else "no classified helper exception"
+            raise RuntimeError(f"exit={status} visible_frames={count} phase={detail}")
     finally:
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+        diagnostics.close()
     print(f"WEB183 {style}: {count} visible frames")
 
 if __name__ == "__main__":
@@ -58,5 +68,6 @@ if __name__ == "__main__":
         html = pathlib.Path("private-assets/web", name).read_bytes() if args.authorized else FIXTURE
         try:
             test(style, grade, w, h, html, not args.authorized)
-        except Exception:
-            sys.exit(f"WEB183 {style}: smoke test failed")
+        except Exception as exc:
+            detail = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
+            sys.exit(f"WEB183 {style}: smoke test failed ({detail})")

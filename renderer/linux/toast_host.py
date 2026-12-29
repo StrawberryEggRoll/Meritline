@@ -9,7 +9,11 @@ import struct
 import sys
 import time
 
+STAGE = "bootstrap"
+
 def main():
+    global STAGE
+    STAGE = "load-gtk"
     import gi
     gi.require_version("Gtk", "3.0")
     gi.require_version("WebKit2", "4.1")
@@ -17,6 +21,7 @@ def main():
     from gi.repository import Gtk, WebKit2, GLib, Gdk
     import cairo
 
+    STAGE = "parse-input"
     data = sys.stdin.buffer
     header = json.loads(data.readline(32768))
     html = data.read(24 * 1024 * 1024 + 1)
@@ -26,6 +31,7 @@ def main():
     if (w, h) not in ((672, 294), (554, 100), (680, 136)):
         raise ValueError("invalid dimensions")
     p = header["payload"]
+    STAGE = "initialize-display"
     if not Gtk.init_check()[0]:
         raise RuntimeError("no GTK display")
     # All resources are embedded in the authorized HTML. No network resources,
@@ -36,11 +42,18 @@ def main():
            'font-src data: blob:; media-src data: blob:; '
            'connect-src \'none\'; frame-src \'none\'; object-src \'none\'; '
            'base-uri \'none\'; form-action \'none\'">')
+    STAGE = "prepare-document"
     doc = html.decode("utf-8-sig")
     doc, count = re.subn(r'<head(?:\s[^>]*)?>', lambda m: m.group(0) + csp,
                          doc, count=1, flags=re.I)
     if not count:
-        raise ValueError("renderer missing head")
+        # Some authorized renderers use an HTML fragment with no explicit <head>.
+        doc, count = re.subn(r'<html(?:\s[^>]*)?>',
+                             lambda m: m.group(0) + '<head>' + csp + '</head>',
+                             doc, count=1, flags=re.I)
+        if not count:
+            doc = '<!doctype html><html><head>' + csp + '</head><body>' + doc + '</body></html>'
+    STAGE = "create-webkit"
     context = WebKit2.WebContext.new_ephemeral()
     view = WebKit2.WebView.new_with_context(context)
     settings = view.get_settings()
@@ -166,9 +179,11 @@ def main():
     view.connect("web-process-terminated", fail)
     view.connect("load-failed", fail)
     view.connect("load-changed", loaded)
+    STAGE = "load-renderer"
     view.load_html(doc, "https://meritline.invalid/renderer.html")
     GLib.timeout_add(50, tick)
     Gtk.main()
+    STAGE = "renderer-finished"
     window.destroy()
     if not frames:
         raise RuntimeError("no renderer frame")
@@ -176,6 +191,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except Exception:
-        # Never dump private HTML, payloads, or environment to logs.
+    except Exception as exc:
+        # Static phase + exception class only; do not expose private renderer content.
+        print(f"WEB183 helper failure {STAGE}: {type(exc).__name__}", file=sys.stderr)
         sys.exit(2)
