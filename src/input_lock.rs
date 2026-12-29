@@ -610,37 +610,82 @@ unsafe fn runtime_imports(pe:&Pe,slots:&[(String,String,usize)],name:&str)->usiz
 }
 fn poll_runtime_imports(){
     if cfg!(feature="diagnostic-no-input-lock") || active(){return;}
-    static POLL:OnceLock<Mutex<(Option<Instant>,bool,Instant)>>=OnceLock::new();
-    let Ok(mut state)=POLL.get_or_init(||Mutex::new((None,false,Instant::now()))).lock() else{return;};
-    if state.1 || state.0.is_some_and(|last|last.elapsed()<Duration::from_secs(3)){return;}
+
+    static POLL:OnceLock<Mutex<(Option<Instant>,bool,Instant,Vec<usize>)>>=OnceLock::new();
+
+    let Ok(mut state)=POLL.get_or_init(||Mutex::new(
+        (None,false,Instant::now(),Vec::new())
+    )).lock() else{return;};
+
+    if state.1 || state.0.is_some_and(
+        |last|last.elapsed()<Duration::from_secs(3)
+    ){return;}
+
     state.0=Some(Instant::now());
-    if state.2.elapsed()>Duration::from_secs(120){log("PAD183 runtime scan timeout; no further extra input hooks");state.1=true;return;}
+
+    if state.2.elapsed()>Duration::from_secs(120){
+        log("TEST04A runtime scan complete");
+        state.1=true;
+        return;
+    }
+
     unsafe{
         let main=GetModuleHandleW(std::ptr::null()) as usize;
         let mods=images();
-        let Some(host)=mods.iter().find(|m|m.base==main) else{return;};
-        if !LARP_HOSTS.contains(&host.name.as_str()) {state.1=true;return;}
-        let mut candidates=mods.iter().filter(|m|LARP_RUNTIMES.contains(&m.name.as_str()));
-        let Some(m)=candidates.next() else{return;}; // runtime may load late
-        if candidates.next().is_some(){log("PAD183 runtime ambiguous; no extra hooks");state.1=true;return;}
-        let Some(module)=reference_image(m.base,0) else{return;};
-        let _reference=RuntimeRef(module);
-        if !runtime_export_witness(m.base,m.size){
-            log(&format!("PAD183 runtime={} size={:#x} export witness absent; no extra hooks",m.name,m.size));
-            state.1=true;return;
+
+        let Some(host)=mods.iter().find(
+            |m|m.base==main
+        ) else{return;};
+
+        if !LARP_HOSTS.contains(&host.name.as_str()){
+            state.1=true;
+            return;
         }
-        let Some(pe)=Pe::open(m.base,m.size) else{log("PAD183 runtime invalid PE64; no extra hooks");state.1=true;return;};
-        let Some(slots)=pe.import_slots() else{log("PAD183 runtime invalid imports; no extra hooks");state.1=true;return;};
-        // Once an IAT hook can refer to us, neither image may disappear.
-        let own=key as *const () as usize;
-        let mut own_handle=std::ptr::null_mut();
-        if GetModuleHandleExW(5,own as *const u16,&mut own_handle)==0 || reference_image(m.base,1).is_none(){
-            log("PAD183 runtime DLL pin failed; no extra hooks");state.1=true;return;
+
+        for m in mods.iter().filter(
+            |m|LARP_RUNTIMES.contains(&m.name.as_str())
+        ){
+            if state.3.contains(&m.base){continue;}
+
+            let Some(module)=reference_image(m.base,0)
+                else{continue;};
+
+            let _reference=RuntimeRef(module);
+
+            if !runtime_export_witness(m.base,m.size){
+                continue;
+            }
+
+            let Some(pe)=Pe::open(m.base,m.size)
+                else{continue;};
+
+            let Some(slots)=pe.import_slots()
+                else{continue;};
+
+            let own=key as *const () as usize;
+            let mut own_handle=std::ptr::null_mut();
+
+            if GetModuleHandleExW(
+                5,own as *const u16,&mut own_handle
+            )==0 || reference_image(m.base,1).is_none(){
+                log("TEST04A runtime DLL pin failed");
+                continue;
+            }
+
+            log(&format!(
+                "TEST04A runtime={} size={:#x} named imports={}",
+                m.name,m.size,slots.len()
+            ));
+
+            let count=runtime_imports(&pe,&slots,&m.name);
+
+            state.3.push(m.base);
+
+            log(&format!(
+                "TEST04A runtime={} hooks={count} gate_installed={}",
+                m.name,installed()
+            ));
         }
-        log(&format!("PAD183 runtime={} size={:#x} export witness verified; named imports={}",m.name,m.size,slots.len()));
-        let count=runtime_imports(&pe,&slots,&m.name);
-        log(&format!("PAD183 runtime={} extra hooks={count}; gate_installed={}",m.name,installed()));
-        state.1=true;
     }
 }
 
