@@ -318,8 +318,95 @@ fn chime(volume: f32) -> Vec<u8> {
 // XInputGetState and exposes the otherwise hidden Guide bit (0x0400).
 // The extended entry point is undocumented; fall back to the public API.
 const PAD_GUIDE: u16 = 0x0400;
+static NATIVE_GUIDE_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 type GetPadState = unsafe extern "system" fn(u32, *mut XINPUT_STATE) -> u32;
 struct Pad { get: Option<GetPadState>, guide_available: bool }
+
+/// TEST04F: optional native Windows Guide reader.
+/// Does not replace or modify the host's XInput implementation.
+fn native_guide() -> bool {
+    use std::sync::OnceLock;
+    use std::sync::atomic::Ordering;
+
+    static API: OnceLock<Option<GetPadState>> = OnceLock::new();
+
+
+    let api = API.get_or_init(|| unsafe {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetSystemDirectoryW(
+                buffer: *mut u16,
+                size: u32
+            ) -> u32;
+        }
+
+        let mut path = [0u16; 1024];
+
+        let len = GetSystemDirectoryW(
+            path.as_mut_ptr(),
+            path.len() as u32
+        ) as usize;
+
+        if len == 0 || len >= path.len() {
+            log("TEST04F: system directory unavailable");
+            return None;
+        }
+
+        let mut full = path[..len].to_vec();
+        full.extend("\\xinput1_4.dll".encode_utf16());
+        full.push(0);
+
+        let module = LoadLibraryW(full.as_ptr());
+
+        if module.is_null() {
+            log("TEST04F: native XInput unavailable");
+            return None;
+        }
+
+        let proc = GetProcAddress(
+            module,
+            100usize as *const u8
+        );
+
+        if proc.is_null() {
+            log("TEST04F: native Guide API unavailable");
+            return None;
+        }
+
+        log("TEST04F: native XInput Guide reader initialized");
+
+        Some(std::mem::transmute::<
+            *mut c_void,
+            GetPadState
+        >(proc))
+    });
+
+    let Some(get) = api else {
+        return false;
+    };
+
+    let mut pressed = false;
+
+    for slot in 0..4 {
+        let mut state = XINPUT_STATE::default();
+
+        if unsafe { get(slot, &mut state) } == 0 {
+            pressed |= state.buttons & PAD_GUIDE != 0;
+        }
+    }
+
+    let previous = NATIVE_GUIDE_HELD.swap(pressed, Ordering::Relaxed);
+
+    if pressed && !previous {
+        log("TEST04F: native Guide DOWN");
+    }
+
+    if !pressed && previous {
+        log("TEST04F: native Guide UP");
+    }
+
+    pressed
+}
 
 impl Pad {
     fn new() -> Pad {
@@ -371,6 +458,9 @@ impl Pad {
         }
         all[4] = crate::sony_input::latest().unwrap_or(0);
         all[5] = Self::sdl(&slots).map_or(0, |s| s.buttons);
+        if native_guide() {
+            all[5] |= PAD_GUIDE;
+        }
         all
     }
     /// Whether each analog trigger is held, or None without a controller that has them.
@@ -664,7 +754,7 @@ fn ui(rx: Receiver<(u32, u32)>) {
         let home_edge=focused && any_home && !home_held && last_home.elapsed()>=Duration::from_millis(350);
         home_held=any_home;
         let controller_pressed=if pad_binding==PAD_GUIDE{home_edge}else{pad_down(pad_binding)};
-        if controller_pressed && pad_binding==PAD_GUIDE {last_home=Instant::now();log(if b[4]&PAD_GUIDE!=0{"FIX13 controller: PS/Guide edge (Sony HID)"}else if b[5]&PAD_GUIDE!=0{"controller: Guide edge (SDL3)"}else{"FIX13 controller: PS/Guide edge (XInput/virtual pad)"});}
+        if controller_pressed && pad_binding==PAD_GUIDE {last_home=Instant::now();log(if b[4]&PAD_GUIDE!=0{"FIX13 controller: PS/Guide edge (Sony HID)"}else if NATIVE_GUIDE_HELD.load(std::sync::atomic::Ordering::Relaxed){"controller: Guide edge (Windows native XInput)"}else if b[5]&PAD_GUIDE!=0{"controller: Guide edge (SDL3)"}else{"FIX13 controller: PS/Guide edge (XInput/virtual pad)"});}
         let mods=(if ctrl{cfg::CTRL}else{0})|(if shift{cfg::SHIFT}else{0})|(if alt{cfg::ALT}else{0});
         let shortcut_held=cfg::shortcut_held(prefs.shortcut,mods,win,key);
         let keyboard_pressed=focused&&shortcut_held&&!prev_shortcut;

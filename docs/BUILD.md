@@ -93,3 +93,21 @@ The workflow publishes separate `linux-community-test` and
 `linux-release-assets` artifacts. Only the latter has the optional renderer
 feature. The CI smoke checks exercise the frame protocol using synthetic and
 authorized HTML, but do not replace in-game validation.
+
+
+## Steam Guide button compatibility
+
+Meritline can read the Guide button through the native Windows
+XInput runtime independently of the game's local XInput library.
+
+If pressing Guide opens both Meritline and the Steam Overlay:
+
+1. Open Steam Settings > Controller > Advanced Settings.
+2. Disable Guide Button Chord Shortcuts.
+3. Keep Steam Input enabled if desired.
+4. Keep the Steam Overlay enabled for Shift+Tab.
+
+Meritline does not modify Steam settings automatically.
+
+The native Guide reader is optional and does not replace the
+host's XInput, Sony HID or SDL3 controller support.
