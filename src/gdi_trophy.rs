@@ -16,12 +16,18 @@ pub(super) struct Trophy {
     capture:Option<Canvas>, fast_capture:Option<Canvas>, committed:Vec<u32>, skipped:bool, unfocused:bool, scene:usize, shown:bool, opened:Option<std::time::Instant>, visible_once:bool, edges:Vec<u32>, palette:[u32;2], last_palette:[u32;2], timing:[Delays;2],
     last_state:Option<i32>, hover:Hover, cover:Vec<bool>,
     glyphs:Option<(i32,Vec<u32>,Vec<u32>)>,
+    // Adaptive placement is session-local, and never changes the game/menu.
+    recovered:Option<(f32,f32)>, // vertical center and row pitch / client height
+    candidate:Option<(f32,f32)>, // require two matching samples before using it
+    probe:Option<Canvas>,
+    last_probe:Option<Instant>,
+    probe_reported:bool,
     cache:Option<(i32,i32,i32,i32,Canvas)>, // state, x, y, size, canvas
 }
 impl Trophy {
     pub(super) fn new(win:HANDLE)->Self {
         log("GDI PAT9: PAT16 recovery; CPU trophy; automatic reference positioning; F8 optional; row-interpolated visual mask only");
-        Self{win,owner:std::ptr::null_mut(),center:None,held:false,capture:None,fast_capture:None,committed:Vec::new(),skipped:false,unfocused:false,scene:0,shown:false,opened:None,visible_once:false,edges:Vec::new(),palette:[0xf5f5f5,0x191919],last_palette:[0;2],timing:Default::default(),last_state:None,hover:Hover::default(),cover:Vec::new(),glyphs:None,cache:None}
+        Self{win,owner:std::ptr::null_mut(),center:None,held:false,capture:None,fast_capture:None,committed:Vec::new(),skipped:false,unfocused:false,scene:0,shown:false,opened:None,visible_once:false,edges:Vec::new(),palette:[0xf5f5f5,0x191919],last_palette:[0;2],timing:Default::default(),last_state:None,hover:Hover::default(),cover:Vec::new(),glyphs:None,recovered:None,candidate:None,probe:None,last_probe:None,probe_reported:false,cache:None}
     }
     pub(super) fn active(&self)->bool { self.scene!=0 }
     // Only shorten the next runtime sleep while a real selection is outstanding.
@@ -38,12 +44,12 @@ impl Trophy {
     fn reset_visual(&mut self){
         self.hide();self.cache=None;self.scene=0;self.opened=None;
         self.visible_once=false;self.edges.clear();self.committed.clear();
-        self.hover=Hover::default();self.last_state=None;self.skipped=false;
+        self.hover=Hover::default();self.last_state=None;self.skipped=false;self.recovered=None;self.candidate=None;self.last_probe=None;self.probe_reported=false;
     }
     pub(super) fn tick(&mut self,game:HANDLE,rect:Option<RECT>,focused:bool,hub:bool){
         let pressed=unsafe{GetAsyncKeyState(0x77)}<0;
         let edge=pressed&&!self.held; self.held=pressed;
-        if game!=self.owner {self.hide();self.cache=None;self.center=None;self.scene=0;self.unfocused=false;self.owner=game;self.timing=Default::default();self.palette=[0xf5f5f5,0x191919];}
+        if game!=self.owner {self.hide();self.cache=None;self.center=None;self.recovered=None;self.candidate=None;self.last_probe=None;self.probe_reported=false;self.scene=0;self.unfocused=false;self.owner=game;self.timing=Default::default();self.palette=[0xf5f5f5,0x191919];}
         if hub||rect.is_none() {
             self.unfocused=!focused;
             self.reset_visual();
@@ -61,7 +67,8 @@ impl Trophy {
             let r=rect.unwrap();
             let w=r.right-r.left;let h=r.bottom-r.top;
             let same_geometry=if w>=100&&h>=100 {
-                let (cx,cy)=self.center.unwrap_or((64.0/1078.0*h as f32/w as f32,609.0/1078.0));
+                let (cx,cy)=self.center.unwrap_or((64.0/1078.0*h as f32/w as f32,
+                    self.recovered.map_or(609.0/1078.0,|p|p.0)));
                 let size=((h as f32*0.038).round() as i32).clamp(20,100);
                 let x=r.left+(cx*w as f32).round() as i32-size/2;
                 let y=r.top+(cy*h as f32).round() as i32-size/2;
@@ -82,18 +89,19 @@ impl Trophy {
             pause_lifecycle::pat_visual("PAT24 FOCUS window hidden; revalidate");
         }
         let selection_start=Instant::now();
-        let (seq,selected)=match pause_lifecycle::pat2_selection(){
+        let (seq,selected,rows)=match pause_lifecycle::pat2_selection(){
             Ok(Some(pair))=>pair,
             Err(())=>{return;},
             _=>{
                 if self.scene!=0 {pause_lifecycle::pat_visual("PAT16 HIDE page_or_selection_unverified");}
-                self.scene=0;self.hide();self.cache=None;self.edges.clear();self.opened=None;self.visible_once=false;return;
+                self.reset_visual();return;
             }
         };
         let selection_end=Instant::now();
         self.skipped=false;
         if self.scene!=seq {
             self.hide();self.cache=None;self.edges.clear();
+            self.recovered=None;self.candidate=None;self.last_probe=None;self.probe_reported=false;
             self.scene=seq;self.opened=Some(std::time::Instant::now());self.visible_once=false;
         }
         let Some(r)=rect else{self.hide();return;};
@@ -102,11 +110,35 @@ impl Trophy {
         if edge&&focused {
             let mut p=POINT::default();
             if unsafe{GetCursorPos(&mut p)}!=0 && p.x>=r.left&&p.x<r.right&&p.y>=r.top&&p.y<r.bottom {
-                self.hide();self.cache=None;self.center=Some(((p.x-r.left) as f32/w as f32,(p.y-r.top) as f32/h as f32));
+                self.hide();self.cache=None;self.recovered=None;self.candidate=None;
+                self.center=Some(((p.x-r.left) as f32/w as f32,(p.y-r.top) as f32/h as f32));
                 log("GDI PAT9 calibrated");
             }
         }
-        let (cx,cy)=self.center.unwrap_or((64.0/1078.0*h as f32/w as f32,609.0/1078.0));
+        // Keep the reference placement on every port while it works.
+        // If its pixels weren't found, recover the two stock sliders on
+        // the next tick of this verified sidebar. Layouts with extra rows can
+        // have a different vertical center and pitch.
+        if !self.shown && self.probe_reported && self.center.is_none() && self.recovered.is_none() {
+            if !self.last_probe.is_some_and(|t|t.elapsed().as_millis()<250) {
+                self.last_probe=Some(Instant::now());
+                let size=((h as f32*0.038).round() as i32).clamp(20,100);
+                let x=r.left+(64.0/1078.0*h as f32).round() as i32-size/2;
+                if let Some((cy,pitch))=probe_pair(&mut self.probe,r,x,size) {
+                    let stable=self.candidate.is_some_and(|(y,p)|
+                        (y-cy).abs()*h as f32<=2.0 && (p-pitch).abs()*h as f32<=2.0);
+                    self.candidate=Some((cy,pitch));
+                    if stable {
+                        self.recovered=Some((cy,pitch));
+                        log(&format!("TEST08 trophy placement recovered scene={seq} rows={rows} center_y={cy:.4} pitch={pitch:.4}"));
+                    }
+                }else{self.candidate=None;}
+            }
+            // If the pair is ambiguous or absent, the original reference check
+            // below still applies. No unverified adaptive placement is used.
+        }
+        let (cx,cy)=self.center.unwrap_or((64.0/1078.0*h as f32/w as f32,
+            self.recovered.map_or(609.0/1078.0,|p|p.0)));
         let size=((h as f32*0.038).round() as i32).clamp(20,100);
         let x=r.left+(cx*w as f32).round() as i32-size/2;
         let y=r.top+(cy*h as f32).round() as i32-size/2;
@@ -115,7 +147,7 @@ impl Trophy {
         if !same_geometry {self.hide();self.cache=None;self.hover=Hover::default();}
         // Keep the owned window in its existing Z order while unfocused.
         // Never sample another foreground application to repaint the mask.
-        let offset=(h as f32*72.0/1078.0).round() as i32;
+        let offset=(h as f32*self.recovered.map_or(72.0/1078.0,|p|p.1)).round() as i32;
         if y+offset+size>r.bottom {self.hide();return;}
         let capture_start=Instant::now();
         // During a selection transition only the trophy row is needed. Keep
@@ -123,15 +155,31 @@ impl Trophy {
         let fast=self.shown && same_geometry && (self.hover.prev.is_some_and(|(_,sel,_)|sel!=selected) || self.hover_sleep().is_some());
         let frame=if fast {capture(&mut self.fast_capture,x-2,y,size+4,size)}
             else {capture(&mut self.capture,x-2,y,size+4,size+offset)};
-        let Some(frame)=frame else{self.hide();return;};
+        let Some(frame)=frame else{
+            if !self.probe_reported {
+                self.probe_reported=true;
+                log(&format!("TEST08 trophy capture unavailable scene={seq} rows={rows} client={w}x{h}"));
+            }
+            self.hide();return;
+        };
         let capture_end=Instant::now();
         // Only gate initial appearance on the original icons. During navigation
         // the Settings icon itself passes through a low contrast transition.
         if !fast && !visible(frame,size,offset) {
             if self.shown {pause_lifecycle::pat_visual("PAT16 HIDE sidebar_reference_missing");}
-            self.hide();self.cache=None;self.edges.clear();return;
+            if !self.probe_reported {
+                self.probe_reported=true;
+                log(&format!("TEST08 trophy reference pixels missing scene={seq} rows={rows} client={w}x{h}"));
+            }
+            self.hide();self.cache=None;self.edges.clear();if self.recovered.take().is_some(){self.candidate=None;}return;
         }
-        if !self.shown && !visible(frame,size,0){return;}
+        if !self.shown && !visible(frame,size,0){
+            if !self.probe_reported {
+                self.probe_reported=true;
+                log(&format!("TEST08 trophy original icon pixels missing scene={seq} rows={rows} client={w}x{h}"));
+            }
+            if self.recovered.take().is_some(){self.candidate=None;}return;
+        }
         if !self.shown { self.cover=slider_cover(frame,size,offset); }
         let render_start=Instant::now();
         if !fast {learn_palette(frame,size,offset,&mut self.palette);}
@@ -407,6 +455,88 @@ fn capture(slot:&mut Option<Canvas>,x:i32,y:i32,w:i32,h:i32)->Option<&[u32]>{
     }
     Some(c.px())
 }
+// Detect two adjacent identical stock sliders, using contrast rather than raw RGB.
+// Require a unique pair, plausible row pitch, and a strong shape match. A selected
+// sprite can have a different shape; in that case wait until another row is selected.
+fn match_pair(frame:&[u32],size:i32,client_h:i32,top:i32)->Option<(i32,i32)> {
+    let stride=(size+4) as usize;
+    if size<20 || client_h<200 || frame.len()%stride!=0 {return None;}
+    let height=(frame.len()/stride) as i32;
+    let mut ink=vec![false;frame.len()];
+    let mut runs=Vec::new();
+    let mut start=None::<i32>;
+    let mut last=0;
+    let gap=(size/8).max(2);
+    for y in 0..height {
+        let at=y as usize*stride;
+        let row=&frame[at..at+stride];
+        let l=luminance(row[0]);let r=luminance(row[stride-1]);
+        let mut count=0;
+        if l.abs_diff(r)<=24 {
+            for x in 2..stride-2{
+                let bg=(l*(stride-1-x) as u32+r*x as u32)/(stride-1) as u32;
+                if luminance(row[x]).abs_diff(bg)>=90{
+                    ink[at+x]=true;
+                    count+=1;
+                }
+            }
+        }
+        if count>=2 {
+            if start.is_some() && y-last>gap {
+                runs.push((start.take().unwrap(),last));
+            }
+            if start.is_none(){start=Some(y);}
+            last=y;
+        }
+    }
+    if let Some(a)=start {runs.push((a,last));}
+    let mut icons=Vec::new();
+    for (a,b) in runs {
+        let h=b-a+1;
+        if h<size/4||h>size*9/10||a<=0||b>=height-1 {continue;}
+        let center=(a+b)/2;
+        let y=center-size/2;
+        if y<0||y+size>height{continue;}
+        let area=&ink[y as usize*stride..(y+size) as usize*stride];
+        let count=area.iter().filter(|&&v|v).count();
+        if count<(size*size/22) as usize||count>(size*size/2) as usize{continue;}
+        let mut xmin=stride;let mut xmax=0;
+        for (i,&v) in area.iter().enumerate(){if v{xmin=xmin.min(i%stride);xmax=xmax.max(i%stride);}}
+        if xmax.saturating_sub(xmin)<(size/4) as usize || xmin<=2||xmax>=stride-3 {continue;}
+        icons.push((center,y,count));
+    }
+    let mut found=None;
+    for (i,&(cy,y,count)) in icons.iter().enumerate() {
+        // The expected Achievements row is near the reference; never search the
+        // entire screen or accept a pair in arbitrary screen content.
+        let absolute=top+cy;
+        if (absolute*1000/client_h-565).abs()>115{continue;}
+        for &(other,oy,ocount) in icons.iter().skip(i+1).take(1){
+            let pitch=other-cy;
+            if pitch*1000/client_h<45||pitch*1000/client_h>90 {continue;}
+            if count.min(ocount)*100<count.max(ocount)*75{continue;}
+            let a=&ink[y as usize*stride..(y+size) as usize*stride];
+            let b=&ink[oy as usize*stride..(oy+size) as usize*stride];
+            let shared=a.iter().zip(b).filter(|(x,y)|**x&&**y).count();
+            let union=count+ocount-shared;
+            if union==0||shared*100<union*78{continue;}
+            if found.is_some(){return None;} // ambiguous: never paint
+            found=Some((absolute,pitch));
+        }
+    }
+    found
+}
+
+fn probe_pair(slot:&mut Option<Canvas>,r:RECT,x:i32,size:i32)->Option<(f32,f32)>{
+    let h=r.bottom-r.top;
+    if h<200||h>8192||x-2<r.left||x+size+2>r.right{return None;}
+    let top=(h as f32*0.40).round() as i32;
+    let bottom=(h as f32*0.80).round() as i32;
+    let frame=capture(slot,x-2,r.top+top,size+4,bottom-top)?;
+    let (center,pitch)=match_pair(frame,size,h,top)?;
+    Some((center as f32/h as f32,pitch as f32/h as f32))
+}
+
 fn visible(frame:&[u32],s:i32,offset:i32)->bool{
     let mut hits=0;
     for j in 1..8 {
@@ -437,6 +567,29 @@ fn background(frame:&[u32],s:i32)->Vec<u32>{
 #[cfg(test)]
 mod pat8_tests {
     use super::*;
+    #[test]
+    fn test08_duplicate_pair_recovery() {
+        let size=40i32;let stride=(size+4) as usize;let top=400;let h=1000;
+        let mut pixels=vec![0xff202020u32;stride*400];
+        // Synthetic high-contrast glyph, not a game asset.
+        let paint=|f:&mut [u32],cy:i32,other:bool|{
+            for yy in -10i32..=10{for xx in 10usize..=30{
+                if other || yy.abs()<=3 || (xx>=18&&xx<=22) {
+                    f[(cy-top+yy) as usize*stride+xx]=0xffeeeeee;
+                }
+            }}
+        };
+        assert_eq!(match_pair(&pixels,size,h,top),None);
+        paint(&mut pixels,550,false);
+        paint(&mut pixels,612,false);
+        assert_eq!(match_pair(&pixels,size,h,top),Some((550,62)));
+        paint(&mut pixels,674,false);
+        assert_eq!(match_pair(&pixels,size,h,top),None);
+        pixels.fill(0xff202020);
+        paint(&mut pixels,550,false);
+        paint(&mut pixels,612,true);
+        assert_eq!(match_pair(&pixels,size,h,top),None);
+    }
     #[test]
     fn fill_preserves_exterior(){
         let mut a=vec![0u8;49];

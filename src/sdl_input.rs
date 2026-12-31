@@ -3,8 +3,9 @@
 //! Reads only. It never loads SDL, and never opens, updates or closes a controller.
 use crate::win::{wide, GetModuleHandleW, GetProcAddress, HANDLE};
 use std::ffi::{c_char, c_int, c_void, CStr};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 #[link(name="kernel32")]
 extern "system" {
     fn GetModuleHandleExW(flags:u32,name:*const u16,module:*mut HANDLE)->i32;
@@ -13,6 +14,70 @@ extern "system" {
 
 const INIT_GAMEPAD: u32 = 0x2000;
 const SONY: u16 = 0x054c;
+const VALVE: u16 = 0x28de;
+const GUIDE: c_int = 5;
+static STEAM_GUIDE: AtomicBool = AtomicBool::new(false);
+static STEAM_GUIDE_AVAILABLE: AtomicBool = AtomicBool::new(false);
+
+/// Only Guide has this extra path; navigation and all other buttons keep PR18's deduplication.
+fn steam_guide_candidate(vendor: u16, is_virtual: bool) -> bool {
+    vendor == VALVE && !is_virtual
+}
+
+pub fn steam_guide_available() -> bool {
+    STEAM_GUIDE_AVAILABLE.load(Ordering::Relaxed)
+}
+
+pub fn steam_guide() -> bool {
+    STEAM_GUIDE.load(Ordering::Relaxed)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct GuideScan {
+    initialized: bool,
+    listed: u8,
+    opened: u8,
+    eligible: u8,
+    first_vendor: u16,
+    first_product: u16,
+    steam_open: u8,
+    steam_filtered: u8,
+    steam_product: u16,
+    steam_mapping: Option<bool>,
+    steam_down: bool,
+}
+
+// Report backend/device changes, not every polling tick or ordinary button.
+fn report_scan(scan: Option<GuideScan>) {
+    static STATUS: Mutex<Option<Option<GuideScan>>> = Mutex::new(None);
+    static START: OnceLock<Instant> = OnceLock::new();
+    // Give the host time to load SDL before reporting it as unavailable.
+    if scan.is_none() && START.get_or_init(Instant::now).elapsed() < Duration::from_secs(3) {
+        return;
+    }
+    let Ok(mut status) = STATUS.lock() else { return; };
+    let stable = scan.map(|mut s| { s.steam_down = false; s });
+    if *status != Some(stable) {
+        *status = Some(stable);
+        drop(status);
+        if let Some(s) = stable {
+            crate::runtime::log(&format!(
+                "TEST08 SDL3 init={} listed={} opened={} eligible={} first={:04x}:{:04x} steam_open={} steam_filtered={} steam_product={:04x} guide_mapped={:?}",
+                s.initialized, s.listed, s.opened, s.eligible, s.first_vendor, s.first_product,
+                s.steam_open, s.steam_filtered, s.steam_product, s.steam_mapping
+            ));
+        } else {
+            crate::runtime::log("TEST08 SDL3 host API unavailable; original XInput and Sony readers retained");
+        }
+    }
+}
+
+fn set_steam_guide(down: bool) {
+    let previous = STEAM_GUIDE.swap(down, Ordering::Relaxed);
+    if down != previous {
+        crate::runtime::log(if down { "TEST08 SDL3 Steam Guide DOWN" } else { "TEST08 SDL3 Steam Guide UP" });
+    }
+}
 /// XInput button bits in SDL_GamepadButton order: south, east, west, north, back, guide, start,
 /// left stick, right stick, left shoulder, right shoulder, D-pad up, down, left, right.
 const BUTTONS: [u16; 15] = [
@@ -37,6 +102,7 @@ struct Api {
     vendor: unsafe extern "C" fn(Gamepad) -> u16,
     product: unsafe extern "C" fn(Gamepad) -> u16,
     button: unsafe extern "C" fn(Gamepad, c_int) -> bool,
+    has_button: Option<unsafe extern "C" fn(Gamepad, c_int) -> bool>,
     axis: unsafe extern "C" fn(Gamepad, c_int) -> i16,
 }
 
@@ -56,8 +122,16 @@ pub struct State {
 /// `xinput` is which XInput slots are connected, `sony` whether the Sony HID reader has a pad.
 pub fn read(xinput: [bool; 4], sony: bool) -> Option<State> {
     static USED: AtomicU32 = AtomicU32::new(0);
-    let api = api()?;
-    let found = unsafe { api.read(|pad| wanted(pad, xinput, sony)) };
+    let Some(api) = api() else {
+        STEAM_GUIDE_AVAILABLE.store(false, Ordering::Relaxed);
+        set_steam_guide(false);
+        report_scan(None);
+        return None;
+    };
+    let (found, scan) = unsafe { api.scan(|pad| wanted(pad, xinput, sony)) };
+    STEAM_GUIDE_AVAILABLE.store(scan.steam_open != 0 && scan.steam_mapping.unwrap_or(true), Ordering::Relaxed);
+    set_steam_guide(scan.steam_down);
+    report_scan(Some(scan));
     let id = found.as_ref().map_or(0, |(id, ..)| *id);
     if USED.swap(id, Ordering::Relaxed) != id {
         crate::runtime::log(&match &found {
@@ -109,7 +183,12 @@ impl Api {
                 std::mem::transmute(f)
             }};
         }
+        let has_button = GetProcAddress(module, b"SDL_GamepadHasButton\0".as_ptr());
+        let has_button = if has_button.is_null() { None } else {
+            Some(std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Gamepad, c_int) -> bool>(has_button))
+        };
         Some(Api {
+            has_button,
             was_init: get!("SDL_WasInit"),
             lock: get!("SDL_LockJoysticks"),
             unlock: get!("SDL_UnlockJoysticks"),
@@ -126,28 +205,56 @@ impl Api {
     }
 
     /// The first wanted controller's id, vendor and product, and the state of all of them together.
+    #[cfg(test)]
     unsafe fn read(&self, wanted: impl Fn(&Info) -> bool) -> Option<(u32, u16, u16, State)> {
-        if (self.was_init)(INIT_GAMEPAD) == 0 { return None; }
+        self.scan(wanted).0
+    }
+
+    unsafe fn scan(&self, wanted: impl Fn(&Info) -> bool) -> (Option<(u32, u16, u16, State)>, GuideScan) {
+        let mut scan = GuideScan::default();
+        if (self.was_init)(INIT_GAMEPAD) == 0 { return (None, scan); }
+        scan.initialized = true;
         // The host closes a controller on its own thread. The lock keeps the handles valid here.
         (self.lock)();
         let mut found: Option<(u32, u16, u16, State)> = None;
         let mut count = 0;
         let ids = (self.list)(&mut count);
         if !ids.is_null() {
-            for &id in std::slice::from_raw_parts(ids, count.clamp(0,64) as usize) {
+            scan.listed = count.clamp(0,64) as u8;
+            for &id in std::slice::from_raw_parts(ids, scan.listed as usize) {
                 let pad = (self.from_id)(id);
                 if pad.is_null() { continue; } // Not opened by the host.
                 let path = (self.path)(pad);
                 let path = if path.is_null() { "".into() } else { CStr::from_ptr(path).to_string_lossy() };
                 let vendor = (self.vendor)(pad);
-                if !wanted(&Info { path: &path, vendor, is_virtual: (self.is_virtual)(id) }) { continue; }
-                let state = &mut found.get_or_insert_with(|| (id, vendor, (self.product)(pad), State::default())).3;
+                let product = (self.product)(pad);
+                let is_virtual = (self.is_virtual)(id);
+                let eligible = wanted(&Info { path: &path, vendor, is_virtual });
+                scan.opened += 1;
+                if scan.opened == 1 {
+                    scan.first_vendor = vendor;
+                    scan.first_product = product;
+                }
+                if steam_guide_candidate(vendor, is_virtual) {
+                    scan.steam_open += 1;
+                    scan.steam_product = product;
+                    if !eligible { scan.steam_filtered += 1; }
+                    if let Some(has) = self.has_button {
+                        scan.steam_mapping = Some(scan.steam_mapping.unwrap_or(false) || has(pad, GUIDE));
+                    }
+                    // Don't guess a raw HID bit or open a second controller. SDL's mapped
+                    // Guide is the only input from a Valve pad excluded by deduplication.
+                    scan.steam_down |= (self.button)(pad, GUIDE);
+                }
+                if !eligible { continue; }
+                scan.eligible += 1;
+                let state = &mut found.get_or_insert_with(|| (id, vendor, product, State::default())).3;
                 self.add(pad, state);
             }
             (self.free)(ids.cast());
         }
         (self.unlock)();
-        found
+        (found, scan)
     }
 
     unsafe fn add(&self, pad: Gamepad, state: &mut State) {
@@ -174,6 +281,15 @@ mod tests {
         let steam = pad(r"\\?\HID#VID_28DE&PID_1304&MI_02&Col03#8&2600470b&0&0002#{4d1e55b2}", 0x28de);
         assert!(wanted(&steam, NONE, false));
         assert!(wanted(&steam, FIRST, true));
+    }
+    #[test]
+    fn steam_guide_only_does_not_relax_normal_deduplication() {
+        let steam = pad(r"\?\hid#vid_28de&pid_11ff&ig_00#8", VALVE);
+        assert!(!wanted(&steam, FIRST, false));
+        assert!(steam_guide_candidate(steam.vendor, steam.is_virtual));
+        assert!(!steam_guide_candidate(VALVE, true));
+        assert!(!steam_guide_candidate(SONY, false));
+        assert!(!steam_guide_candidate(0x045e, false));
     }
     #[test]
     fn a_pad_that_xinput_has_is_not_read_twice() {

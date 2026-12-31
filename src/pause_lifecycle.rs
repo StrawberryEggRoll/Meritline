@@ -1693,7 +1693,7 @@ pub(super) fn pat4_sidebar_live(seq:usize)->Result<bool,()> {
         && scene.buttons.iter().any(|b|b.label==SETTINGS_LABEL && row_is_live(base,&scene,b)))
 }
 
-pub(super) fn pat2_selection()->Result<Option<(usize,bool)>,()> {
+pub(super) fn pat2_selection()->Result<Option<(usize,bool,usize)>,()> {
     let scene=match SCENE.try_lock(){
         Ok(g)=>g.as_ref().cloned(),
         Err(std::sync::TryLockError::WouldBlock)=>return Err(()),
@@ -1704,14 +1704,14 @@ pub(super) fn pat2_selection()->Result<Option<(usize,bool)>,()> {
     // Visual-only fallback when the selection path is temporarily cleared.
     // The live page and both adjacent rows remain mandatory; pixel sampling
     // determines the actual highlight, never this fallback.
-    if let Some(state)=trophy_selection(scene.clone()){return Ok(Some((seq,state==2)));}
+    if let Some(state)=trophy_selection(scene.clone()){return Ok(Some((seq,state==2,scene.buttons.len())));}
     let base=BASE.load(O);
     if !pat13_landing_live(&scene)||!group_still_owned(base,&scene){return Ok(None);}
     let mut entries=scene.buttons.iter().filter(|b|b.label==ACH_LABEL);
     let mut settings=scene.buttons.iter().filter(|b|b.label==SETTINGS_LABEL);
     let (Some(entry),Some(stock))=(entries.next(),settings.next())else{return Ok(None);};
     if entries.next().is_some()||settings.next().is_some()||entry.index.checked_add(1)!=Some(stock.index)||!row_is_live(base,&scene,entry)||!row_is_live(base,&scene,stock){return Ok(None);}
-    Ok(Some((seq,false)))
+    Ok(Some((seq,false,scene.buttons.len())))
 }
 
 fn pat13_page_enter(page:u32) {

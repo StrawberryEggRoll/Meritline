@@ -441,7 +441,7 @@ impl Pad {
     }
     /// Whether any controller other than a Sony HID one is there.
     fn connected(&self)->bool {let slots=self.slots();slots.iter().any(|s|s.is_some())||Self::sdl(&slots).is_some()}
-    fn has_guide(&self)->bool {self.guide_available||Self::sdl(&self.slots()).is_some()}
+    fn has_guide(&self)->bool {self.guide_available||Self::sdl(&self.slots()).is_some()||crate::sdl_input::steam_guide_available()}
     /// The left stick pushed the furthest among the controllers, in -1..1, up and right positive.
     fn left_stick(&self) -> (f32,f32) {
         let slots = self.slots();
@@ -458,7 +458,9 @@ impl Pad {
         }
         all[4] = crate::sony_input::latest().unwrap_or(0);
         all[5] = Self::sdl(&slots).map_or(0, |s| s.buttons);
-        if native_guide() {
+        // Keep the shared held-state edge (one toggle even if both readers see Guide).
+        // SDL's optional Valve-only observation never changes navigation or other buttons.
+        if native_guide() || crate::sdl_input::steam_guide() {
             all[5] |= PAD_GUIDE;
         }
         all

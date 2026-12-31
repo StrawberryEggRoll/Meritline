@@ -143,3 +143,42 @@ runs. This is a caching change, not a guaranteed FPS improvement.
 For Xbox/PS4/PS5 notifications, test the **Full** artifact in-game after the
 WebKitGTK runtime check above succeeds. Community artifacts deliberately use
 native notifications. A missing system renderer still falls back to Meritline.
+
+
+## Windows pause icon and Steam Controller diagnostics (TEST08)
+
+The original Windows trophy overlay still uses its established reference
+position first. If the reference pixels are unavailable on a verified native
+pause-menu page, Meritline tries a narrow, in-memory search for the two matching
+adjacent stock icons. Two matching samples are required. It never changes the
+game's textures, native bank or pause-menu hooks. If the match is ambiguous,
+the original reference checks remain in place. F8 calibration still works.
+
+The normal XInput, Sony HID and SDL3 input paths are unchanged. TEST08 also
+checks the mapped Guide button on an already opened, non-virtual Valve device
+(SDL3 vendor 28de), even if its ordinary buttons are deduplicated against
+XInput. The same Guide held-state gate prevents a second toggle. Meritline does
+not open another controller, change Steam settings or initialize another SDL.
+
+If Guide is still missing, the new log identifies whether host SDL3 is
+available, whether it has opened gamepads, whether it sees a Valve device,
+and whether Guide is mapped. When Steam consumes the button upstream or the
+host does not expose it, this path cannot create that input event.
+
+With the game closed, install the TEST08 DLL from the existing Windows
+artifact. Restart the game. Check the native pause row and enter/exit it.
+Select a different menu row for a second so the two stock icons can match.
+Then press and release the Steam/Guide button several times and verify the
+ordinary buttons, controller input lock and alternate shortcuts still work.
+If either issue persists, obtain the relevant startup and test lines:
+
+```powershell
+Get-Content "$env:LOCALAPPDATA\victory\Achievements\achievements.log" |
+    Select-String 'TEST08|TEST04F|Guide edge|PAT16 HIDE|overlay_shown|ENTRY INSERTED|live overlay' |
+    Select-Object -Last 100
+```
+
+Do not change the reporter's working Steam settings until the initial result
+has been captured. If the Guide button is not exposed, retest with Steam's
+Guide Button Chord Shortcuts disabled and provide the physical controller
+model and connection type.
