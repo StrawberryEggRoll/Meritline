@@ -88,7 +88,15 @@ impl WebToast {
         let dest = frame.clone();
         let stop = cancel.clone();
         let worker = thread::Builder::new().name("meritline-linux-web".into()).spawn(move || {
-            let result = run(header, html, w, h, dest, stop);
+            let html = if html.contains("strImage:p.artwork||aQ") {
+                std::borrow::Cow::Owned(html.replace(
+                    "strImage:p.artwork||aQ",
+                    "strImage:p.artwork||(style===\"ps4\"?tQ[grade]:xM[grade])||aQ"
+                ))
+            } else {
+                std::borrow::Cow::Borrowed(html)
+            };
+            let result = run(header, html.into_owned(), w, h, dest, stop);
             if let Err(e) = result {
                 super::log(&format!("WEB183 helper unavailable: {e}"));
             }
@@ -152,7 +160,7 @@ fn straight_rgba(bytes: &mut [u8]) {
 }
 
 #[cfg(feature = "linux-web-toasts")]
-fn run(header: String, html: &'static str, w: u32, h: u32,
+fn run(header: String, html: String, w: u32, h: u32,
        frame: Arc<Mutex<Option<Arc<Frame>>>>, cancel: Arc<AtomicBool>) -> std::io::Result<()> {
     let mut child = Command::new("/usr/bin/python3").args(["-I","-u","-c",HOST])
         .env_remove("LD_PRELOAD").env_remove("LD_LIBRARY_PATH")

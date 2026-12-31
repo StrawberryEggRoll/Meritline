@@ -2,6 +2,22 @@
 //! initializing SDL, opening devices, grabbing input, or pumping events.
 use std::ffi::{c_char, c_int, c_void};
 use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicU8, Ordering};
+
+static SONY_DEVICE: AtomicU8 = AtomicU8::new(2);
+
+fn sony_model(vendor: u16, product: u16) -> Option<u8> {
+    if vendor != 0x054c { return None; }
+    match product {
+        0x05c4 | 0x09cc => Some(3),
+        0x0ce6 | 0x0df2 => Some(2),
+        _ => None,
+    }
+}
+
+pub(super) fn sony_device() -> u8 {
+    SONY_DEVICE.load(Ordering::Relaxed)
+}
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
@@ -48,6 +64,8 @@ struct Sdl {
     from_id: unsafe extern "C" fn(u32) -> Ptr,
     virtual_pad: unsafe extern "C" fn(u32) -> bool,
     button: unsafe extern "C" fn(Ptr, c_int) -> bool,
+    vendor: Option<unsafe extern "C" fn(Ptr) -> u16>,
+    product: Option<unsafe extern "C" fn(Ptr) -> u16>,
 }
 impl Sdl {
     unsafe fn load() -> Option<Self> {
@@ -64,7 +82,16 @@ impl Sdl {
                 std::mem::transmute::<Ptr, $ty>(p)
             }};
         }
+        let vendor = dlsym(handle, c"SDL_GetGamepadVendor".as_ptr());
+        let product = dlsym(handle, c"SDL_GetGamepadProduct".as_ptr());
+
         Some(Self {
+            vendor: if vendor.is_null() { None } else {
+                Some(std::mem::transmute::<Ptr, unsafe extern "C" fn(Ptr) -> u16>(vendor))
+            },
+            product: if product.is_null() { None } else {
+                Some(std::mem::transmute::<Ptr, unsafe extern "C" fn(Ptr) -> u16>(product))
+            },
             _handle: handle as usize,
             was_init: sym!("SDL_WasInit", unsafe extern "C" fn(u32) -> u32),
             lock: sym!("SDL_LockJoysticks", unsafe extern "C" fn()),
@@ -82,16 +109,24 @@ impl Sdl {
         let mut n = 0;
         let ids = (self.list)(&mut n);
         let mut result = None;
+        let mut sony_mask = 0u8;
         if !ids.is_null() {
             for &id in std::slice::from_raw_parts(ids, n.clamp(0, 64) as usize) {
                 if (self.virtual_pad)(id) { continue; } // Not SDL mod-created pads.
                 let pad = (self.from_id)(id);
                 if pad.is_null() { continue; } // Never open a device ourselves.
+                if let (Some(vendor), Some(product)) = (self.vendor, self.product) {
+                    if let Some(model) = sony_model(vendor(pad), product(pad)) {
+                        sony_mask |= 1 << model;
+                    }
+                }
                 let down = (self.button)(pad, 5); // SDL_GAMEPAD_BUTTON_GUIDE
                 result = Some(result.unwrap_or(false) || down);
             }
             (self.free)(ids.cast());
         }
+        let device = if sony_mask == (1 << 3) { 3 } else { 2 };
+        SONY_DEVICE.store(device, Ordering::Relaxed);
         (self.unlock)();
         result
     }
@@ -135,5 +170,20 @@ mod tests {
         let mut g = GuideLatch::default();
         assert!(!g.sample(true, false, t));
         assert!(!g.sample(true, true, t + Duration::from_millis(100)));
+    }
+}
+
+#[cfg(test)]
+mod test06_tests {
+    use super::*;
+
+    #[test]
+    fn sony_controller_models() {
+        assert_eq!(sony_model(0x054c, 0x05c4), Some(3));
+        assert_eq!(sony_model(0x054c, 0x09cc), Some(3));
+        assert_eq!(sony_model(0x054c, 0x0ce6), Some(2));
+        assert_eq!(sony_model(0x054c, 0x0df2), Some(2));
+        assert_eq!(sony_model(0x045e, 0x028e), None);
+        assert_eq!(sony_model(0x054c, 0xffff), None);
     }
 }

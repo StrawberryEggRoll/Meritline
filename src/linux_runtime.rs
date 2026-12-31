@@ -1185,7 +1185,7 @@ impl AppState {
         }
         self.controller_hint = true;
         if let Some(h) = HOST.get() {
-            settings::set_device(if h.input.pad_vendor(slot) == PadVendor::PlayStation { 2 } else { 1 });
+            settings::set_device(if h.input.pad_vendor(slot) == PadVendor::PlayStation { linux_input::sony_device() } else { 1 });
         }
         self.ui_dirty = true;
         let before = self.prefs;
@@ -1215,7 +1215,7 @@ impl AppState {
             .map(|h| h.input.pad_vendor(slot))
             .unwrap_or(PadVendor::Generic);
         let dev = match vendor {
-            PadVendor::PlayStation => 2,
+            PadVendor::PlayStation => linux_input::sony_device(),
             _ => 1,
         };
         settings::set_device(dev);
