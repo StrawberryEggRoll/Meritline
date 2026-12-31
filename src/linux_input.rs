@@ -4,7 +4,93 @@ use std::ffi::{c_char, c_int, c_void};
 use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicU8, Ordering};
 
-static SONY_DEVICE: AtomicU8 = AtomicU8::new(2);
+static SONY_DEVICE: AtomicU8 = AtomicU8::new(0);
+static SYSFS_DEVICE: AtomicU8 = AtomicU8::new(0);
+
+static SYSFS_CACHE: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn model_from_mask(mask: u8) -> u8 {
+    match mask {
+        0 => 0,
+        8 => 3,
+        _ => 2,
+    }
+}
+
+fn read_hex_id(path: &std::path::Path) -> Option<u16> {
+    let value = std::fs::read_to_string(path).ok()?;
+    u16::from_str_radix(value.trim(), 16).ok()
+}
+
+fn scan_sysfs_sony(root: &std::path::Path) -> u8 {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return 0;
+    };
+
+    let mut mask = 0u8;
+
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+
+        let Some(index) = name.strip_prefix("event") else {
+            continue;
+        };
+
+        if index.is_empty() || !index.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+
+        let id = entry.path().join("device").join("id");
+
+        let Some(vendor) = read_hex_id(&id.join("vendor")) else {
+            continue;
+        };
+
+        if vendor != 0x054c {
+            continue;
+        }
+
+        let Some(product) = read_hex_id(&id.join("product")) else {
+            continue;
+        };
+
+        if let Some(model) = sony_model(vendor, product) {
+            mask |= 1 << model;
+        }
+    }
+
+    model_from_mask(mask)
+}
+
+fn refresh_sysfs_sony() {
+    let Ok(mut last) = SYSFS_CACHE.lock() else {
+        return;
+    };
+
+    if last.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+        return;
+    }
+
+    *last = Some(Instant::now());
+
+    let model = scan_sysfs_sony(
+        std::path::Path::new("/sys/class/input")
+    );
+
+    let previous = SYSFS_DEVICE.swap(model, Ordering::Relaxed);
+
+    if previous != model {
+        super::log(&format!(
+            "LIN183 TEST07 sysfs Sony model={}",
+            match model {
+                3 => "PS4",
+                2 => "PS5 or mixed",
+                _ => "unknown",
+            }
+        ));
+    }
+}
 
 fn sony_model(vendor: u16, product: u16) -> Option<u8> {
     if vendor != 0x054c { return None; }
@@ -16,7 +102,14 @@ fn sony_model(vendor: u16, product: u16) -> Option<u8> {
 }
 
 pub(super) fn sony_device() -> u8 {
-    SONY_DEVICE.load(Ordering::Relaxed)
+    match SONY_DEVICE.load(Ordering::Relaxed) {
+        3 => 3,
+        2 => 2,
+        _ => match SYSFS_DEVICE.load(Ordering::Relaxed) {
+            3 => 3,
+            _ => 2,
+        },
+    }
 }
 use std::time::{Duration, Instant};
 
@@ -125,7 +218,7 @@ impl Sdl {
             }
             (self.free)(ids.cast());
         }
-        let device = if sony_mask == (1 << 3) { 3 } else { 2 };
+        let device = model_from_mask(sony_mask);
         SONY_DEVICE.store(device, Ordering::Relaxed);
         (self.unlock)();
         result
@@ -134,6 +227,20 @@ impl Sdl {
 
 /// Called outside AppState's mutex, avoiding lock inversion with host callbacks.
 pub(super) fn sdl_guide() -> Option<bool> {
+    let guide = sdl_guide_inner();
+
+    if guide.is_none() {
+        SONY_DEVICE.store(0, Ordering::Relaxed);
+    }
+
+    if SONY_DEVICE.load(Ordering::Relaxed) == 0 {
+        refresh_sysfs_sony();
+    }
+
+    guide
+}
+
+fn sdl_guide_inner() -> Option<bool> {
     static API: OnceLock<Sdl> = OnceLock::new();
     static RETRY: Mutex<Option<Instant>> = Mutex::new(None);
     if let Some(api) = API.get() { return unsafe { api.guide() }; }
@@ -185,5 +292,56 @@ mod test06_tests {
         assert_eq!(sony_model(0x054c, 0x0df2), Some(2));
         assert_eq!(sony_model(0x045e, 0x028e), None);
         assert_eq!(sony_model(0x054c, 0xffff), None);
+    }
+}
+#[cfg(test)]
+mod test07_tests {
+    use super::*;
+
+    #[test]
+    fn sony_model_mask() {
+        assert_eq!(model_from_mask(0), 0);
+        assert_eq!(model_from_mask(1 << 3), 3);
+        assert_eq!(model_from_mask(1 << 2), 2);
+        assert_eq!(model_from_mask((1 << 2) | (1 << 3)), 2);
+    }
+
+    #[test]
+    fn sysfs_controller_detection() {
+        let root = std::env::temp_dir().join(format!(
+            "meritline-test07-{}",
+            std::process::id()
+        ));
+
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let add_device = |event: &str, vendor: &str, product: &str| {
+            let id = root.join(event).join("device").join("id");
+            std::fs::create_dir_all(&id).unwrap();
+            std::fs::write(id.join("vendor"), vendor).unwrap();
+            std::fs::write(id.join("product"), product).unwrap();
+        };
+
+        assert_eq!(scan_sysfs_sony(&root), 0);
+
+        add_device("event0", "045e\n", "028e\n");
+        assert_eq!(scan_sysfs_sony(&root), 0);
+
+        add_device("event1", "054c\n", "09cc\n");
+        assert_eq!(scan_sysfs_sony(&root), 3);
+
+        add_device("event2", "054c\n", "09cc\n");
+        assert_eq!(scan_sysfs_sony(&root), 3);
+
+        add_device("event3", "054c\n", "0ce6\n");
+        assert_eq!(scan_sysfs_sony(&root), 2);
+
+        std::fs::remove_dir_all(root.join("event1")).unwrap();
+        std::fs::remove_dir_all(root.join("event2")).unwrap();
+
+        assert_eq!(scan_sysfs_sony(&root), 2);
+
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
