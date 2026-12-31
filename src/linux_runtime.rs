@@ -28,6 +28,10 @@ use crate::theme_store::Themes;
 mod linux_unicode;
 #[path="linux_web_toast.rs"]
 mod linux_web_toast;
+#[path="linux_input.rs"]
+mod linux_input;
+#[path="stick_nav.rs"]
+mod stick_nav;
 
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
@@ -406,6 +410,14 @@ struct ActiveToast {
     web_active: bool,
 }
 
+struct CachedPanel {
+    canvas: draw::Canvas,
+    bounds: (f32, f32, f32, f32),
+    screen: (f32, f32),
+    built: Instant,
+    uploaded: Option<bool>, // None: upload required; Some: Pango text rasterized?
+}
+
 struct AppState {
     rx: Receiver<(u32, u32)>,
     progress_path: PathBuf,
@@ -417,6 +429,10 @@ struct AppState {
     icons_loaded: [bool; COUNT],
     empty_icons: Vec<Option<icons::Icon>>,
     ui_canvas: Option<(u32, i32, i32)>,
+    ui_panel: Option<CachedPanel>,
+    ui_dirty: bool,
+    ui_frames: u64,
+    ui_rebuilds: u64,
     toast_canvas: Option<(u32, i32, i32)>,
     prefs: Preferences,
     prefs_saved: bool,
@@ -433,7 +449,11 @@ struct AppState {
     controller_hint: bool,
     release_deadline: Option<Instant>,
     prev_pads: HashMap<u32, u16>,
-    prev_guides: HashMap<u32, bool>,
+    guide: linux_input::GuideLatch,
+    guide_sources: Option<(u8, u8, Option<bool>)>,
+    raw_pads: HashMap<u32, (Pad, Instant)>,
+    stick_nav: HashMap<u32, stick_nav::StickNav>,
+    stick_reported: bool,
     confirm_pad_hold: HashMap<u32, bool>,
     confirm_key_hold: bool,
     confirm_mouse_hold: bool,
@@ -491,6 +511,10 @@ impl AppState {
             icons_loaded: [false; COUNT],
             empty_icons: (0..COUNT).map(|_| None).collect(),
             ui_canvas: None,
+            ui_panel: None,
+            ui_dirty: true,
+            ui_frames: 0,
+            ui_rebuilds: 0,
             toast_canvas: None,
             prefs,
             prefs_saved: true,
@@ -507,7 +531,11 @@ impl AppState {
             controller_hint: false,
             release_deadline: None,
             prev_pads: HashMap::new(),
-            prev_guides: HashMap::new(),
+            guide: linux_input::GuideLatch::default(),
+            guide_sources: None,
+            raw_pads: HashMap::new(),
+            stick_nav: HashMap::new(),
+            stick_reported: false,
             confirm_pad_hold: HashMap::new(),
             confirm_key_hold: false,
             confirm_mouse_hold: false,
@@ -553,18 +581,19 @@ impl AppState {
         }
     }
 
-    fn tick(&mut self, h: &HostApi) {
+    fn tick(&mut self, h: &HostApi, sdl_guide: Option<bool>) {
         if self.last_locale.elapsed() >= Duration::from_secs(5) {
             self.last_locale = Instant::now();
             if let Some((l, _)) = profile_language::read_saved() {
                 if l != locale::Locale::Unknown && l != locale::active() {
                     locale::set(l);
+                    self.ui_dirty = true;
                 }
             }
         }
         if self.last_theme_poll.elapsed() >= Duration::from_secs(1) {
             self.last_theme_poll = Instant::now();
-            let _ = self.themes.refresh();
+            self.ui_dirty |= self.themes.refresh();
         }
         if self.last_stats.elapsed() >= Duration::from_secs(30) {
             self.last_stats = Instant::now();
@@ -583,6 +612,7 @@ impl AppState {
         );
         self.queue.extend(newly_queued);
         if changed {
+            self.ui_dirty = true;
             self.save_pending = true;
         }
         if self.save_pending && Instant::now() >= self.save_retry {
@@ -593,12 +623,17 @@ impl AppState {
         if !focused && self.list_open {
             self.list_open = false;
         }
+        let played_before = self.list_open.then(|| self.hub.playtime_display());
         if let Some(msg) = self.hub.update_playtime(focused && !self.list_open) {
             log(&msg);
         }
+        if let Some(before) = played_before {
+            self.ui_dirty |= before != self.hub.playtime_display();
+        }
 
         // Handle host-managed hotkey action toggle (ABI v1.6 ActionsApi).
-        if TOGGLE_REQUESTED.swap(false, Ordering::AcqRel) {
+        if TOGGLE_REQUESTED.swap(false, Ordering::AcqRel) && focused {
+            self.ui_dirty = true;
             self.hub_open = !self.hub_open;
             self.list_open = self.hub_open;
             self.hub.pause_page = true;
@@ -608,40 +643,52 @@ impl AppState {
             }
         }
 
-        // Poll ABI v1.6 pad_extras across slots in tick() as well as on_gamepad_cb,
-        // in case a Guide-only press does not trigger a pad_state button callback.
-        if h.has_input_more() {
-            for slot in 0..4u32 {
-                let extras = h.input_more.pad_extras(slot);
-                let guide_down = extras & PAD_EXTRA_GUIDE != 0;
-                let prev_guide = self.prev_guides.insert(slot, guide_down).unwrap_or(false);
-                if guide_down && !prev_guide {
-                    if self.pad_capture.is_some() {
-                        if self.capture_settings == 0 {
-                            if runtime_common::apply_pad_binding(&mut self.prefs, 0, settings::GUIDE) {
-                                self.prefs_saved = self.prefs.save();
-                                self.pad_capture = None;
-                                self.capture_error = false;
-                                self.hub.remap_text = None;
-                            }
-                        } else {
-                            self.capture_error = true;
-                            self.hub.remap_text =
-                                Some(tr("Guide is reserved", "Guia é reservado").into());
-                        }
-                    } else if self.prefs.controller == settings::GUIDE
-                        && self.release_deadline.is_none()
-                    {
-                        self.controller_hint = true;
-                        self.list_open = !self.list_open;
-                        self.hub_open = self.list_open;
-                        self.hub.pause_page = true;
-                        self.settings_open = false;
-                        if !self.list_open {
-                            self.hub.leave();
-                        }
+        // Query ordinary state before extras, even if no other button was used.
+        // Extras are sampled independently of pad_state's connection result.
+        let mut connected = 0u8;
+        let mut guide_mask = 0u8;
+        let mut polled = [None; 4];
+        for slot in 0..4u32 {
+            let mut pad = Pad::default();
+            if unsafe { (h.input.pad_state)(slot, &mut pad) } {
+                connected |= 1 << slot;
+                polled[slot as usize] = Some(pad);
+            }
+            if h.has_input_more() && h.input_more.pad_extras(slot) & PAD_EXTRA_GUIDE != 0 {
+                guide_mask |= 1 << slot;
+            }
+        }
+        let sources = (connected, guide_mask, sdl_guide);
+        if self.guide_sources != Some(sources) {
+            self.guide_sources = Some(sources);
+            log(&format!("LIN183 Guide connected={connected:#x} host={guide_mask:#x} sdl={sdl_guide:?} focused={focused}"));
+        }
+        let guide_edge = self.guide.sample(guide_mask != 0 || sdl_guide == Some(true), focused, Instant::now());
+        if guide_edge {
+            self.ui_dirty = true;
+            if self.pad_capture.is_some() {
+                if self.capture_settings == 0 {
+                    if runtime_common::apply_pad_binding(&mut self.prefs, 0, settings::GUIDE) {
+                        self.prefs_saved = self.prefs.save();
+                        self.pad_capture = None;
+                        self.capture_error = false;
+                        self.hub.remap_text = None;
                     }
+                } else {
+                    self.capture_error = true;
+                    self.hub.remap_text =
+                        Some(tr("Guide is reserved", "Guia é reservado").into());
                 }
+            } else if self.capture.is_none() && self.prefs.controller == settings::GUIDE
+                && self.release_deadline.is_none()
+            {
+                self.controller_hint = true;
+                self.list_open = !self.list_open;
+                self.hub_open = self.list_open;
+                self.hub.pause_page = true;
+                self.settings_open = false;
+                if !self.list_open { self.hub.leave(); }
+                log(&format!("LIN183 Guide toggle open={}", self.list_open));
             }
         }
 
@@ -659,6 +706,9 @@ impl AppState {
 
         // Manage focus & input blocking
         if self.list_open && !self.was_open {
+            self.ui_dirty = true;
+            self.stick_nav.clear();
+            self.stick_reported = false;
             let _ = h.input.focus(true);
             h.input.set_cursor_visible(true);
             if h.has_window() {
@@ -667,6 +717,11 @@ impl AppState {
             self.was_open = true;
             self.release_deadline = None;
         } else if !self.list_open && self.was_open {
+            self.ui_panel = None;
+            log(&format!("LIN183 Hub render frames={} rebuilds={}", self.ui_frames, self.ui_rebuilds));
+            self.ui_frames = 0;
+            self.ui_rebuilds = 0;
+            self.stick_nav.clear();
             let _ = h.input.focus(false);
             h.input.set_cursor_visible(false);
             self.hub_open = false;
@@ -682,6 +737,21 @@ impl AppState {
 
         if self.list_open {
             h.input.block(BLOCK_KEYBOARD | BLOCK_ALL_PAD | BLOCK_MOUSE);
+            // Callback snapshots are raw even while block_title neutralizes the game.
+            // The tick drives held-stick repeat when callbacks arrive only on changes.
+            for (slot, fallback) in polled.into_iter().enumerate() {
+                let slot = slot as u32;
+                // A fresh raw callback wins; otherwise use the current ABI poll.
+                // Do not replay an old held direction across disconnects.
+                let raw = self.raw_pads.get(&slot)
+                    .filter(|(_, at)| at.elapsed() <= Duration::from_millis(100))
+                    .map(|(pad, _)| *pad);
+                if let Some(pad) = raw.or(fallback) {
+                    self.navigate_stick(slot, pad, Instant::now());
+                } else {
+                    self.stick_nav.remove(&slot);
+                }
+            }
         } else if let Some(deadline) = self.release_deadline {
             let mut pad_held = false;
             let mut tmp = Pad::default();
@@ -782,6 +852,7 @@ impl AppState {
 
     fn save_and_sync_prefs(&mut self, before: Preferences) {
         if self.prefs != before {
+            self.ui_dirty = true;
             self.prefs_saved = self.prefs.save();
             if before.notifications && !self.prefs.notifications {
                 self.queue.clear();
@@ -1090,14 +1161,55 @@ impl AppState {
         self.prev_keys = keys;
     }
 
+    fn navigate_stick(&mut self, slot: u32, pad: Pad, now: Instant) {
+        if !self.list_open || !self.hub_open || self.capture.is_some()
+            || self.pad_capture.is_some() || self.chord_guard.contains_key(&slot)
+            || gameinput_to_xinput(pad.buttons) != 0
+            || !pad.left_x.is_finite() || !pad.left_y.is_finite()
+        {
+            if let Some(nav) = self.stick_nav.get_mut(&slot) { nav.block(); }
+            return;
+        }
+        let direction = self.stick_nav.entry(slot).or_insert_with(stick_nav::StickNav::new)
+            .sample(pad.left_x.clamp(-1.0, 1.0), pad.left_y.clamp(-1.0, 1.0), now);
+        let action = match direction {
+            stick_nav::UP => Action::Up,
+            stick_nav::DOWN => Action::Down,
+            stick_nav::LEFT => Action::Left,
+            stick_nav::RIGHT => Action::Right,
+            _ => return,
+        };
+        if !self.stick_reported {
+            self.stick_reported = true;
+            log(&format!("LIN183 stick slot={slot} x={:.2} y={:.2} direction={direction}", pad.left_x, pad.left_y));
+        }
+        self.controller_hint = true;
+        if let Some(h) = HOST.get() {
+            settings::set_device(if h.input.pad_vendor(slot) == PadVendor::PlayStation { 2 } else { 1 });
+        }
+        self.ui_dirty = true;
+        let before = self.prefs;
+        let ps = self.prefs.effective_interface() == 3;
+        if self.hub.settings_open && !self.hub.editing && matches!(direction, stick_nav::LEFT | stick_nav::RIGHT) {
+            let dir = if direction == stick_nav::LEFT { -1 } else { 1 };
+            self.apply_pause_setting(self.hub.settings_selected, dir);
+        } else {
+            let _ = self.hub.action(action, &self.progress, ps, true);
+        }
+        self.save_and_sync_prefs(before);
+    }
+
     fn on_gamepad(&mut self, slot: u32, connected: bool, pad: Pad) -> u32 {
         if !connected {
             self.prev_pads.remove(&slot);
-            self.prev_guides.remove(&slot);
+            self.raw_pads.remove(&slot);
+            self.stick_nav.remove(&slot);
+            self.confirm_pad_hold.remove(&slot);
             self.chord_guard.remove(&slot);
             return if self.list_open { u32::MAX } else { 0 };
         }
 
+        if slot < 4 { self.raw_pads.insert(slot, (pad, Instant::now())); }
         let vendor = HOST
             .get()
             .map(|h| h.input.pad_vendor(slot))
@@ -1110,6 +1222,7 @@ impl AppState {
 
         let cur = gameinput_to_xinput(pad.buttons);
         let prev = self.prev_pads.get(&slot).copied().unwrap_or(0);
+        if cur != prev { self.ui_dirty = true; }
         let pad_down = |mask: u16| mask != 0 && (cur & mask == mask) && (prev & mask != mask);
         if cur & !prev & settings::DIGITAL != 0 {
             self.controller_hint = true;
@@ -1263,7 +1376,7 @@ impl AppState {
             let ps = self.prefs.effective_interface() == 3;
             self.hub.keyboard_style(&self.prefs);
             if self.hub.editing {
-                self.hub
+                self.ui_dirty |= self.hub
                     .trigger_sample(Some([pad.left_trigger >= 0.25, pad.right_trigger >= 0.25]));
             }
             let result = if pad_down(0x2000) {
@@ -1414,6 +1527,7 @@ impl AppState {
             return false;
         }
         if buttons != 0 || wheel != 0 {
+            self.ui_dirty |= left_edge || wheel != 0 || self.controller_hint;
             self.controller_hint = false;
         }
         let (cw, ch) = self.last_screen;
@@ -1705,6 +1819,7 @@ fn draw_text_wrapped(
 fn blit_canvas(
     ov: &Overlay,
     slot: &mut Option<(u32, i32, i32)>,
+    uploaded: &mut Option<bool>,
     canvas: &draw::Canvas,
     icons_raw: &[Cow<'static, [u8]>],
     icons_loaded: &mut [bool; COUNT],
@@ -1721,6 +1836,7 @@ fn blit_canvas(
     let id = match *slot {
         Some((id, cw, ch)) if cw == w && ch == h => id,
         prev => {
+            *uploaded = None;
             if let Some((old, _, _)) = prev {
                 unsafe { (ov.canvas_destroy)(ov.ctx, old) };
             }
@@ -1734,13 +1850,17 @@ fn blit_canvas(
             new_id
         }
     };
-    // One typography backend per canvas, including all ASCII and accents.
-    let mut rgba = canvas.to_rgba();
-    let rasterized = canvas.texts.iter().all(|cmd| linux_unicode::paint(cmd,&mut rgba,w,h));
-    if !rasterized { rgba = canvas.to_rgba(); }
-    let stride = (w as u32) * 4;
-    let ok = unsafe { (ov.canvas_update)(ov.ctx, id, rgba.as_ptr(), rgba.len(), stride) };
-    if ok != 0 {
+    if uploaded.is_none() {
+        // One typography backend per canvas, including all ASCII and accents.
+        let mut rgba = canvas.to_rgba();
+        let rasterized = canvas.texts.iter().all(|cmd| linux_unicode::paint(cmd,&mut rgba,w,h));
+        if !rasterized { rgba = canvas.to_rgba(); }
+        let stride = (w as u32) * 4;
+        if unsafe { (ov.canvas_update)(ov.ctx, id, rgba.as_ptr(), rgba.len(), stride) } != 0 {
+            *uploaded = Some(rasterized);
+        }
+    }
+    if uploaded.is_some() {
         unsafe {
             (ov.canvas_draw)(ov.ctx, id, ox, oy, dw, dh, 1.0, 1.0, 1.0, alpha);
         }
@@ -1778,7 +1898,7 @@ fn blit_canvas(
         );
     }
     for cmd in &canvas.texts {
-        if rasterized && ok!=0 {continue;}
+        if *uploaded == Some(true) {continue;}
         let align = if cmd.fmt & draw::DT_CENTER != 0 {
             1
         } else if cmd.fmt & draw::DT_RIGHT != 0 {
@@ -1822,93 +1942,98 @@ fn render_shared_overlay(g: &mut AppState, ov: &Overlay) {
     let sc = base * g.prefs.scale_pct() as f32 / 100.0;
 
     if g.list_open {
-        let canvas = if g.hub_open {
-            // Use the redesigned 1920x1080 pause-hub layout (`native: true`).
-            let geom = Geometry::for_session(cw, ch, true);
-            let ps = g.prefs.effective_interface() == 3;
-            let theme_pos = g.themes.position();
-            let custom_theme = g.themes.name().is_some();
-            draw::dashboard::render(
-                &g.hub,
-                &g.progress,
-                &g.empty_icons,
-                ps,
-                geom,
-                true,
-                &g.prefs,
-                g.controller_hint,
-                &theme,
-                sc,
-                custom_theme,
-                theme_pos,
-            )
-            .map(|c| (c, 0.0f32, 0.0f32, sw, sh))
-        } else if g.settings_open {
-            let row = ThemeRow {
-                name: theme.name.as_str(),
-                file: g.themes.name(),
-                folder_error: g.theme_folder_error,
-            };
-            let cap = g.capture.map(|(_, _, k)| k);
-            let p_cap = g.pad_capture.map(|(_, c)| c.pending);
-            let dw = PANEL_W * sc / downscale;
-            let ox = if g.prefs.right_side {
-                (sw - dw).max(0.0)
+        // Expensive software drawing and Pango rasterization are not required
+        // for unchanged frames. Input invalidates immediately; the periodic
+        // refresh also covers playtime, clocks and other passive changes.
+        g.ui_frames += 1;
+        let refresh = g.ui_dirty || g.ui_panel.as_ref().is_none_or(|p|
+            p.screen != (sw, sh) || p.built.elapsed() >= Duration::from_secs(2));
+        if refresh {
+            g.ui_rebuilds += 1;
+            let canvas = if g.hub_open {
+                // Use the redesigned 1920x1080 pause-hub layout (`native: true`).
+                let geom = Geometry::for_session(cw, ch, true);
+                let ps = g.prefs.effective_interface() == 3;
+                let theme_pos = g.themes.position();
+                let custom_theme = g.themes.name().is_some();
+                draw::dashboard::render(
+                    &g.hub,
+                    &g.progress,
+                    &g.empty_icons,
+                    ps,
+                    geom,
+                    true,
+                    &g.prefs,
+                    g.controller_hint,
+                    &theme,
+                    sc,
+                    custom_theme,
+                    theme_pos,
+                )
+                .map(|c| (c, 0.0f32, 0.0f32, sw, sh))
+            } else if g.settings_open {
+                let row = ThemeRow {
+                    name: theme.name.as_str(),
+                    file: g.themes.name(),
+                    folder_error: g.theme_folder_error,
+                };
+                let cap = g.capture.map(|(_, _, k)| k);
+                let p_cap = g.pad_capture.map(|(_, c)| c.pending);
+                let dw = PANEL_W * sc / downscale;
+                let ox = if g.prefs.right_side {
+                    (sw - dw).max(0.0)
+                } else {
+                    0.0
+                };
+                draw::preferences(
+                    &g.prefs,
+                    g.settings_page,
+                    g.settings_row,
+                    sc,
+                    height,
+                    g.prefs_saved,
+                    cap,
+                    p_cap,
+                    g.capture_error,
+                    g.capture_settings,
+                    g.controller_hint,
+                    true,
+                    &theme,
+                    &row,
+                )
+                .map(|c| (c, ox, 0.0f32, dw, sh))
             } else {
-                0.0
+                let dw = PANEL_W * sc / downscale;
+                let ox = if g.prefs.right_side {
+                    (sw - dw).max(0.0)
+                } else {
+                    0.0
+                };
+                draw::list_with_hint(
+                    &g.progress,
+                    &g.empty_icons,
+                    g.list_page,
+                    sc,
+                    height,
+                    g.controller_hint,
+                    &g.prefs,
+                    &theme,
+                )
+                .map(|c| (c, ox, 0.0f32, dw, sh))
             };
-            draw::preferences(
-                &g.prefs,
-                g.settings_page,
-                g.settings_row,
-                sc,
-                height,
-                g.prefs_saved,
-                cap,
-                p_cap,
-                g.capture_error,
-                g.capture_settings,
-                g.controller_hint,
-                true,
-                &theme,
-                &row,
-            )
-            .map(|c| (c, ox, 0.0f32, dw, sh))
-        } else {
-            let dw = PANEL_W * sc / downscale;
-            let ox = if g.prefs.right_side {
-                (sw - dw).max(0.0)
-            } else {
-                0.0
-            };
-            draw::list_with_hint(
-                &g.progress,
-                &g.empty_icons,
-                g.list_page,
-                sc,
-                height,
-                g.controller_hint,
-                &g.prefs,
-                &theme,
-            )
-            .map(|c| (c, ox, 0.0f32, dw, sh))
-        };
-        if let Some((c, ox, oy, dw, dh)) = canvas {
-            let mut slot = g.ui_canvas.take();
-            blit_canvas(
-                ov,
-                &mut slot,
-                &c,
-                &g.icons_raw,
-                &mut g.icons_loaded,
-                ox,
-                oy,
-                dw,
-                dh,
-                1.0,
-            );
-            g.ui_canvas = slot;
+            g.ui_panel = canvas.map(|(canvas, ox, oy, dw, dh)| CachedPanel {
+                canvas, bounds: (ox, oy, dw, dh), screen: (sw, sh),
+                built: Instant::now(), uploaded: None,
+            });
+            g.ui_dirty = false;
         }
+        if let Some(panel) = &mut g.ui_panel {
+            let (ox, oy, dw, dh) = panel.bounds;
+            blit_canvas(ov, &mut g.ui_canvas, &mut panel.uploaded, &panel.canvas,
+                &g.icons_raw, &mut g.icons_loaded, ox, oy, dw, dh, 1.0);
+        }
+    } else {
+        g.ui_panel = None;
     }
 
     if let Some(ref t) = g.toast {
@@ -1948,6 +2073,7 @@ fn render_shared_overlay(g: &mut AppState, ov: &Overlay) {
                 blit_canvas(
                     ov,
                     &mut slot,
+                    &mut None,
                     &c,
                     &g.icons_raw,
                     &mut g.icons_loaded,
@@ -1973,6 +2099,7 @@ unsafe extern "C" fn on_config_notifications_cb(_user: usize, _id: u32, value: b
     if let Some(app) = APP.get() {
         if let Ok(mut g) = app.lock() {
             if g.prefs.notifications != value {
+                g.ui_dirty = true;
                 g.prefs.notifications = value;
                 let _ = g.prefs.save();
             }
@@ -1984,6 +2111,7 @@ unsafe extern "C" fn on_config_sound_cb(_user: usize, _id: u32, value: bool) {
     if let Some(app) = APP.get() {
         if let Ok(mut g) = app.lock() {
             if g.prefs.sound != value {
+                g.ui_dirty = true;
                 g.prefs.sound = value;
                 let _ = g.prefs.save();
             }
@@ -2004,6 +2132,7 @@ unsafe extern "C" fn on_key_cb(
     let Ok(mut g) = app.lock() else {
         return false;
     };
+    g.ui_dirty = true;
     g.held_vks[vk as usize] = down;
 
     // Capture Enter on the verified Achievements pause-menu row, held until release.
@@ -2088,8 +2217,9 @@ unsafe extern "C" fn on_tick_cb(_user: usize, _frame: u32, _elapsed: f64, _playe
     let (Some(h), Some(app)) = (HOST.get(), APP.get()) else {
         return;
     };
+    let sdl_guide = linux_input::sdl_guide();
     if let Ok(mut g) = app.lock() {
-        g.tick(h);
+        g.tick(h, sdl_guide);
     }
 }
 
@@ -2185,6 +2315,11 @@ pub unsafe extern "C" fn pengvin_mod_entry(
         .name("meritline-audio".into())
         .spawn(move || audio_worker(h_audio, arx));
 
+    log(if cfg!(feature = "linux-web-toasts") {
+        "WEB183 Full build: optional system WebKitGTK renderer enabled"
+    } else {
+        "WEB183 Community build: native notifications only"
+    });
     let app_state = AppState::new(rx);
     let default_notif = app_state.prefs.notifications;
     let default_sound = app_state.prefs.sound;
@@ -2263,6 +2398,31 @@ mod tests {
         let mut app = AppState::new(rx);
         app.prefs = Preferences::default();
         app
+    }
+
+    #[test]
+    fn stick_navigation_uses_hub_actions_without_digital_buttons() {
+        let mut app = test_app();
+        app.list_open = true;
+        app.hub_open = true;
+        app.hub.pause_page = true;
+        let t = Instant::now();
+        let neutral = Pad::default();
+        let down = Pad { left_y: -0.9, ..neutral };
+        app.ui_dirty = false;
+        app.navigate_stick(0, down, t);
+        assert!(!app.ui_dirty, "held when opening");
+        app.navigate_stick(0, neutral, t);
+        app.navigate_stick(0, down, t);
+        assert!(app.ui_dirty && app.controller_hint);
+        app.ui_dirty = false;
+        app.navigate_stick(0, down, t + Duration::from_millis(399));
+        assert!(!app.ui_dirty);
+        app.navigate_stick(0, down, t + Duration::from_millis(400));
+        assert!(app.ui_dirty, "held stick repeats without a button event");
+        app.ui_dirty = false;
+        app.navigate_stick(0, Pad { buttons: PAD_DOWN, ..down }, t + Duration::from_secs(1));
+        assert!(!app.ui_dirty, "D-pad takes precedence");
     }
 
     #[test]

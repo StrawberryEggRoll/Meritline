@@ -111,3 +111,35 @@ Meritline does not modify Steam settings automatically.
 
 The native Guide reader is optional and does not replace the
 host's XInput, Sony HID or SDL3 controller support.
+
+## Linux controller and notification troubleshooting (TEST05)
+
+The PengVIn path polls pad state before Guide extras, even at startup. It can
+also read Guide from an already loaded, dynamically linked SDL3 library and
+existing opened gamepads. No SDL initialization, device opening, input grabbing,
+or Steam configuration changes are performed by Meritline. A host that does not
+expose/open a controller yet, or Steam that consumes Guide before the host/SDL
+receives it, can still prevent Guide from being observed. Disable Steam's Guide
+Button Chord Shortcuts and retest; if Steam still consumes Guide, use an alternate
+controller binding or the native pause-menu row.
+
+The left analog stick uses the existing navigation dead zone and vertical
+repeat rules. Return it to neutral after opening the Hub before moving it.
+Only the full Hub is affected. Digital bindings remain unchanged.
+
+For testing, close and restart the game after replacing the library and capture
+the first Guide press before touching other buttons. In the plugin data directory:
+
+```sh
+grep -E 'LIN183|WEB183' achievements.log | tail -80
+```
+
+`LIN183 Guide` shows the host connection mask, Guide mask and optional SDL
+Guide state (None means no already-open SDL gamepad was readable). `LIN183 Hub
+render` reports drawn frames versus software rebuilds on close. Compare frame
+times with the same save, graphics settings, scene and mods across repeated
+runs. This is a caching change, not a guaranteed FPS improvement.
+
+For Xbox/PS4/PS5 notifications, test the **Full** artifact in-game after the
+WebKitGTK runtime check above succeeds. Community artifacts deliberately use
+native notifications. A missing system renderer still falls back to Meritline.
