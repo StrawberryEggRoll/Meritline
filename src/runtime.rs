@@ -716,10 +716,31 @@ fn ui(rx: Receiver<(u32, u32)>) {
         if rect_key != last_list_rect { list_dirty = true; last_list_rect = rect_key; }
 
         // Native UI input, independently edge-triggered for each controller/key chord.
-        let key = |vk: i32| unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000 != 0;
+        let key = |vk: i32| {
+            if matches!(vk,0x1b|0x08) {
+                input_lock::hub_back_key(vk)
+            } else {
+                (unsafe {GetAsyncKeyState(vk)} as u16 & 0x8000)!=0
+            }
+        };
         let ctrl=key(0x11); let shift=key(0x10); let alt=key(0x12); let win=key(0x5b)||key(0x5c);
         let keys = runtime_common::build_ui_keys(ctrl, shift, alt, win, key);
         let pressed = |i: usize| focused && keys[i] && !prev_keys[i];
+
+        if list_open && keys[16] != prev_keys[16] {
+            log(&format!(
+                "TEST09C ESC {} focused={} hub={} native={} suspended={} resume_wait={} motion={} gate={} edge={}",
+                if keys[16] {"DOWN"} else {"UP"},
+                focused,
+                hub_open,
+                native_pause_origin,
+                native_suspended,
+                native_resume_wait,
+                hub_motion.is_some(),
+                input_lock::installed(),
+                pressed(16)
+            ));
+        }
         let b = pad.buttons();
         let native_quiet=native_suspended||native_resume_wait;
         nav_sound.set_active(list_open&&native_pause_origin&&focused&&rect.is_some()&&!native_quiet&&prefs.sound&&prefs.nav_sound&&prefs.volume>0);
@@ -894,7 +915,18 @@ fn ui(rx: Receiver<(u32, u32)>) {
             if hub.trigger_sample(hub_triggers){list_dirty=true;}
             let can_type=input_lock::installed();
             let search_edge=hub.search_edge(focused&&key(0x72));
-            let back=pad_down(0x2000)||(pressed(16)&&can_type)||(!hub.editing&&pressed(17));
+            let escape_back=pressed(16);
+            let controller_back=pad_down(0x2000);
+            let backspace_back=!hub.editing&&pressed(17);
+            let back=controller_back||escape_back||backspace_back;
+
+            if back {
+                log(&format!(
+                    "TEST09B HUB BACK escape={} controller={} backspace={} gate={} native={} editing={}",
+                    escape_back,controller_back,backspace_back,
+                    can_type,native_pause_origin,hub.editing
+                ));
+            }
             let result=if native_pause_origin{
                     // The pause-only hub has five tabs and a list/detail
                     // cursor. Its controls never open the sidebar's keyboard.

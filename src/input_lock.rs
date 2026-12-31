@@ -345,6 +345,16 @@ unsafe extern "C" fn sdl_event(event:*mut c_void)->bool{
     }
     false
 }
+pub(super) fn hub_back_key(vk:i32)->bool {
+    let addr=ORIG_KEY.load(Ordering::Acquire);
+    if addr==0 {
+        return unsafe {GetAsyncKeyState(vk)}<0;
+    }
+    let f:unsafe extern "system" fn(i32)->i16=
+        unsafe {std::mem::transmute(addr)};
+    (unsafe {f(vk)}) < 0
+}
+
 unsafe extern "system" fn key(vk:i32)->i16 {
     let f:unsafe extern "system" fn(i32)->i16=std::mem::transmute(ORIG_KEY.load(Ordering::Acquire));
     if active()&&!escape_allowed(vk as u32){COUNT_KEY.fetch_add(1,Ordering::Relaxed);return 0;}
