@@ -206,6 +206,7 @@ unsafe fn report_layout_failure(m:&Image){
         let live=read_slot(m.base+SLOTS[i]);
         log(&format!("PAUSE06 R47 SLOT index={} slot_rva={:#x} expected_rva={:#x} live_rva={:?} executable={} signature={} bytes={:02x?}",i,SLOTS[i],TARGETS[i],live.and_then(|v|v.checked_sub(m.base)),executable(target),read::<16>(target)==Some(SIGNATURES[i]),read::<16>(target)));
     }
+    report_vtables(m.base);
     for (rva,expected) in LOOKUPS.iter().chain(MUTATION.iter()){
         let actual=read::<16>(m.base+*rva);
         if actual!=Some(*expected)||!executable(m.base+*rva){log(&format!("PAUSE06 R47 HELPER rva={:#x} actual={:02x?} expected={:02x?}",rva,actual,expected));}
@@ -239,6 +240,7 @@ pub(super) unsafe fn run(){
         std::thread::sleep(Duration::from_millis(500));
     };
     if !matches_layout(&image){log("PAUSE06 SKIP layout changed");return;}
+    report_vtables(image.base);
     let (tx,rx)=sync_channel::<String>(128);
     if EVENTS.set(tx).is_err() || CLOCK.set(Instant::now()).is_err(){log("PAUSE06 SKIP already initialized");return;}
     BASE.store(image.base,O);
@@ -327,22 +329,30 @@ unsafe fn class(base:usize,p:usize)->Option<usize>{
     let vt=ptr(p,0)?;
     if !image_addr(base,vt){return None;}
     let entry=ptr(vt,0)?;
-    #[cfg(windows)]
-    if !image_addr(base,entry) || !executable(entry){return None;}
-    #[cfg(not(windows))]
     if !executable(entry){return None;}
     Some(vt-base)
 }
+const CLASSES:[(&str,usize);5]=[("list",LIST),("button",BUTTON),("text",TEXT_WIDGET),("group",GROUP),("focusable",FOCUSABLE)];
+/// First of a class's four leading virtual functions that isn't code, as (index, address).
+/// Another mod may have replaced one with its own function, so it can be outside the game image.
+unsafe fn vtable_fault(base:usize,class:usize)->Option<(usize,Option<usize>)>{
+    (0..4).map(|i|(i,ptr(base+class,i*8))).find(|(_,v)|!v.is_some_and(|v|executable(v)))
+}
+/// Names every virtual function above that another module replaced, or that isn't code.
+unsafe fn report_vtables(base:usize){
+    for (name,class) in CLASSES{
+        for i in 0..4{
+            let entry=ptr(base+class,i*8);
+            let ok=entry.is_some_and(|v|executable(v));
+            if ok&&entry.is_some_and(|v|image_addr(base,v)){continue;}
+            let owner=entry.and_then(|v|images().into_iter().find(|m|v>=m.base&&v-m.base<m.size)).map_or("unknown".to_string(),|m|m.name);
+            log(&format!("PAUSE06 VTABLE class={name} index={i} address={:#x} module={owner} {}",entry.unwrap_or(0),if ok{"accepted"}else{"blocked"}));
+        }
+    }
+}
 unsafe fn helpers_ok(base:usize)->bool{
     LOOKUPS.iter().all(|(rva,bytes)| executable(base+*rva) && read::<16>(base+*rva)==Some(*bytes))
-    && [LIST,BUTTON,TEXT_WIDGET,GROUP,FOCUSABLE].iter().all(|rva|{
-        (0..4).all(|i|ptr(base+*rva,i*8).map_or(false,|v|{
-            #[cfg(windows)]
-            { image_addr(base,v) && executable(v) }
-            #[cfg(not(windows))]
-            { executable(v) }
-        }))
-    })
+    && CLASSES.iter().all(|(_,class)|vtable_fault(base,*class).is_none())
 }
 unsafe fn kids(base:usize,node:usize)->Option<Vec<usize>>{
     class(base,node)?;
@@ -1935,3 +1945,51 @@ fn pat_poll(last: &mut String) {
 }
 
 pub(super) fn pat_visual(message: &str) { event(format!("PAT1 t_ms={} visual {}",clock_ms(),message)); }
+
+#[cfg(all(test,windows))]
+mod vtable_tests{
+    use super::*;
+    use crate::win::{wide,GetModuleHandleW,GetProcAddress};
+    #[link(name="kernel32")]
+    extern "system" { fn VirtualAlloc(at:*mut c_void,size:usize,kind:u32,protect:u32)->*mut c_void; }
+    unsafe fn put(at:usize,value:usize){(at as *mut usize).write_unaligned(value);}
+
+    #[test]fn a_menu_class_hooked_by_another_mod_is_accepted(){unsafe{
+        // A stand-in image: writable data, with one page of code.
+        let base=VirtualAlloc(std::ptr::null_mut(),SIZE,0x3000,0x04) as usize;
+        assert_ne!(base,0);
+        let code=base+0x1000;
+        for at in LOOKUPS.iter().map(|(rva,_)|base+*rva).chain([code]){
+            assert!(!VirtualAlloc(at as *mut c_void,16,0x1000,0x40).is_null());
+        }
+        for (rva,bytes) in LOOKUPS{std::ptr::copy_nonoverlapping(bytes.as_ptr(),(base+rva) as *mut u8,16);}
+        for (_,class) in CLASSES{for i in 0..4{put(base+class+i*8,code);}}
+        assert!(helpers_ok(base));
+
+        let object=base+0x5000;
+        put(object,base+LIST);
+        assert_eq!(class(base,object),Some(LIST));
+
+        // Another module's function in the table, as after a virtual function hook.
+        let k=GetModuleHandleW(wide("kernel32.dll").as_ptr());
+        let other=GetProcAddress(k,b"GetCurrentProcessId\0".as_ptr()) as usize;
+        assert!(!image_addr(base,other));
+        for i in 0..4{
+            put(base+LIST+i*8,other);
+            assert!(helpers_ok(base),"index {i}");
+            assert_eq!(class(base,object),Some(LIST));
+            put(base+LIST+i*8,code);
+        }
+
+        // Anything that isn't code still blocks the entry.
+        for bad in [0,object]{
+            put(base+GROUP+8,bad);
+            assert_eq!(vtable_fault(base,GROUP),Some((1,Some(bad))));
+            assert!(!helpers_ok(base));
+            put(base+GROUP+8,code);
+        }
+        // The class itself must still be the game's.
+        put(object,other);
+        assert_eq!(class(base,object),None);
+    }}
+}
