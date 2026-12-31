@@ -518,6 +518,11 @@ mod placement_tests {
 fn ui(rx: Receiver<(u32, u32)>) {
     log(concat!("MERITLINE ",env!("CARGO_PKG_VERSION")," ADAPTIVE CAPTURE: startup (no in-process WebView2)"));
     log("toast preview hotkey: Ctrl+Shift+Alt+T (visual/audio only; panel may be open)");
+    // The game's process isn't DPI aware. With display scaling, the coordinates Windows gives it
+    // are smaller than the screen's pixels, while the trophy's desktop copy uses real pixels, so
+    // it read a different part of the menu. This thread and its windows use real pixels.
+    let dpi = unsafe { crate::win::SetThreadDpiAwarenessContext(-4isize as HANDLE) }; // per monitor v2
+    log(&format!("overlay coordinates: real pixels={}", !dpi.is_null()));
     let class = wide("VictoryAchievements");
     let wc = WNDCLASSW { style: 0, wndproc, cls_extra: 0, wnd_extra: 0, instance: unsafe { GetModuleHandleW(std::ptr::null()) },
         icon: std::ptr::null_mut(), cursor: std::ptr::null_mut(), background: std::ptr::null_mut(),

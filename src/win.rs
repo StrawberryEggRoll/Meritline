@@ -50,6 +50,8 @@ extern "system" {
     pub fn CreateWindowExW(ex: u32, class: *const u16, name: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32,
         parent: HANDLE, menu: HANDLE, inst: HANDLE, param: *mut c_void) -> HANDLE;
     pub fn ShowWindow(h: HANDLE, cmd: i32) -> i32;
+    /// Windows 10 1607 and later. Returns the previous context, or null if it was refused.
+    pub fn SetThreadDpiAwarenessContext(context: HANDLE) -> HANDLE;
     pub fn SetWindowPos(h: HANDLE, after: HANDLE, x: i32, y: i32, w: i32, cy: i32, flags: u32) -> i32;
     pub fn UpdateLayeredWindow(h: HANDLE, dst: HANDLE, pos: *const POINT, size: *const SIZE, src: HANDLE,
         src_pos: *const POINT, key: u32, blend: *const BLENDFUNCTION, flags: u32) -> i32;
